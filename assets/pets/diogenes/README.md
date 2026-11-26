@@ -28,8 +28,8 @@ record ID or private Library URL. The app does not update or synchronize a remot
   main and floating windows at 250% Windows display scaling.
 
 Original exports, production intermediates, Library archives and private pet
-records remain outside the published Git files. Physical prism playback has not
-been tested. The full animated pet and the desktop status skins are separate
+records remain outside the published Git files. A still has been tested on the
+physical prism; animated playback has not. The full animated pet and the desktop status skins are separate
 assets; this is not an animated set of all four pot treatments.
 
 See [pet loading and role mapping](../../../docs/PETS.md) and the separate

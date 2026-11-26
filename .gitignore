@@ -6,6 +6,10 @@ venv/
 .env
 .env.*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Personal pet exports, private Library records and image-production history.
 # Only the finished, portable runtime artwork is published.
@@ -24,3 +28,6 @@ assets/pets/diogenes/skins/*
 
 # Local artwork production helpers require the unpublished source material.
 /tools/
+
+# Generated from the bundled pet artwork for the prism proof.
+/firmware/prism_test/pet.h

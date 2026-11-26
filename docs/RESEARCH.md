@@ -8,7 +8,7 @@ Diogenes V2 is now the default project artwork, with separate pot colors and pat
 
 The proposed product combines an expressive desk companion, visible time remaining, and visual alerts when someone may be calling your name. A small Windows companion should coordinate them, with a desktop display for development and a physical display as an additional output.
 
-The user confirmed a desktop prototype first, followed by the **ESP32-S3-LCD-1.3 prism specified in desk-buddy's repository**, with its connected PC running the companion. The board is not available yet; physical work can follow after desktop development. Windows is the current host implementation. The exact ChatGPT surface remains an open integration choice.
+The user confirmed a desktop prototype first, followed by the **ESP32-S3-LCD-1.3 prism specified in desk-buddy's repository**, with its connected PC running the companion. A physical board now displays a still image and paired Wi-Fi status labels; see the [hardware proof](../firmware/prism_test/README.md). Windows is the current host implementation. The exact ChatGPT surface remains an open integration choice.
 
 ## What the three projects contribute
 
@@ -70,7 +70,7 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 - Local IPC or a loopback-only authenticated service for the PC. Hardware receives only the minimum display state, not AI credentials or audio.
 - Quiet hours and reduced-motion/steady-alert settings apply across the companion. Allow a separate choice for name alerts during focus time.
 - Start calendar work as an optional read-only feature. Voice task capture, calendar editing, phone sync, Slack and elaborate tap animations can follow the first useful build.
-- Use the desktop view to develop behavior for the confirmed prism. Its 240-by-240 character screen can be paired with a PC timer strip and readable alert text rather than crowded with every feature. Plan USB as the first device transport.
+- Use the desktop view to develop behavior for the confirmed prism. Its 240-by-240 character screen can be paired with a PC timer strip and readable alert text rather than crowded with every feature. The current proof uses USB setup and local Wi-Fi for status.
 
 ## Implementation sequence and evidence
 
@@ -81,9 +81,10 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 | Real name detection | Opt-in microphone recognition produces the same alert events. | Real-room examples, decoys, detection delay, muted/disconnected microphone and sleep/wake. No performance claim from synthetic event tests. |
 | Timer reliability | Timers survive app restart and system sleep. | Pause/resume, overdue deadlines, restart recovery and clock changes. Decide explicitly how elapsed timers behave during sleep. |
 | Physical output | The chosen device mirrors verified state. | Device reconnect, stale connection indication, real viewing-distance legibility and tap behavior. Rich timer graphics require their own firmware proof. |
+| Time-aware brightness | After basic physical output works, add user-selected day and night brightness from 0–100%, with either fixed local times or sunrise/sunset and an IANA time zone such as America/Chicago. Sunrise/sunset also needs a user-selected location; a time zone alone does not locate the sun. | Verify daylight-saving changes, restart and reconnect, schedule transitions, missing time or location, polar day/night, and manual overrides. Confirm 0% turns the backlight fully off and that the user can still restore brightness. |
 
 ## Reuse and attribution
 
 The two MakerSteele repositories list MIT licenses. Desk-buddy's firmware, bridge, tooling and enclosure use MIT, while Lump's character, drawings, baked animation and sounds have a separate [CC BY-NC 4.0 license](https://github.com/joebentham/desk-buddy/blob/f8c5750c0ecd14d636c368f632f75a2f02d2f28e/LICENSE-ART.md). Preserve applicable notices and third-party dependency licenses if code is incorporated. Keep the animation renderer independent of the character assets so an original character can be used later.
 
-The desktop code and original robot artwork are original. Diogenes derives from the user's existing custom pet and approved redesign; no code or Lump artwork from the reference repositories was copied. The repository contains the runnable prototype and a curated artwork export; private pet records and production archives remain local. Hardware has not been tested. The integration and hardware sections above describe work still to be done.
+The desktop code and original robot artwork are original. Diogenes derives from the user's existing custom pet and approved redesign. The prism display configuration adapts MIT-licensed code from desk-buddy; no Lump artwork was copied. The repository contains the runnable prototype and a curated artwork export; private pet records and production archives remain local. Hardware testing is limited to the scope in the [hardware proof](../firmware/prism_test/README.md); the integration sections above describe work still to be done.

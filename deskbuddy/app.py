@@ -7,9 +7,11 @@ from pathlib import Path
 import tempfile
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .model import Model, SESSION_LABELS, load_state, save_state
+from .pet_library import PetLibrary
+from .prism import PrismLink, display_state, load_pairing
 from .sprites import PetAppearance, PetSpriteSheet
 
 
@@ -150,8 +152,20 @@ class App:
         UI_SCALE = max(1.0, round(root.winfo_fpixels("1i") / 96 * 4) / 4)
         self.root, self.state_path = root, Path(state_path)
         self.message = "Changes to the timer are saved on this PC."
-        self.pet = (PetAppearance(root, pet_config) if pet_config else
-                    PetSpriteSheet(root, pet_sheet) if pet_sheet else None)
+        bundled = Path(__file__).resolve().parents[1] / "assets" / "pets" / "diogenes" / "appearance.json"
+        self.library = PetLibrary(root, self.state_path.parent / "pets", bundled)
+        self.selected_pet = None
+        if pet_config or pet_sheet or pet_config is False:
+            self.pet = (PetAppearance(root, pet_config) if pet_config else
+                        PetSpriteSheet(root, pet_sheet) if pet_sheet else None)
+        else:
+            try:
+                self.selected_pet = self.library.selected()
+                self.pet = self.library.load(self.selected_pet)
+            except (ValueError, OSError, TypeError, KeyError) as exc:
+                self.selected_pet = "robot"
+                self.pet = None
+                self.message = f"Could not load saved pet; using robot. {exc}"
         self.storage_ok = True
         try:
             self.model = load_state(self.state_path)
@@ -164,6 +178,8 @@ class App:
         self.last_persist = None
         self.last_render = None
         self.running = True
+        pairing = load_pairing(self.state_path.parent / "prism.json")
+        self.prism = PrismLink(*pairing) if pairing else None
         self.started = self.model.timer.finished or self.model.timer.running or (
             self.model.timer.value != (self.model.timer.duration if self.model.timer.mode == "down" else 0))
         root.title("Desk Buddy — desktop prototype")
@@ -232,14 +248,26 @@ class App:
         label(left, "Desktop preview · 240 × 240", 10, MUTED).pack(anchor="w", pady=(3, 16))
         self.buddy = Buddy(left, self.pet)
         self.buddy.pack()
+        label(left, "PET", 10, MINT, True).pack(anchor="w", pady=(12, 3))
+        self.pet_choice = tk.StringVar()
+        self.pet_select = ttk.Combobox(left, textvariable=self.pet_choice, state="readonly", width=24)
+        self.pet_select.pack(fill="x")
+        self.pet_select.bind("<<ComboboxSelected>>", self.choose_pet)
+        controls = tk.Frame(left, bg=CARD)
+        controls.pack(fill="x", pady=(6, 0))
+        button(controls, "Import…", self.import_pet, padx=8).pack(side="left")
+        self.delete_pet_button = button(controls, "Delete…", self.delete_pet, padx=8)
+        self.delete_pet_button.pack(side="right")
+        self.update_pet_choices()
         self.buddy_status = label(left, size=14, bold=True, wraplength=265, justify="center")
         self.buddy_status.pack(fill="x", pady=(16, 10))
         self.counters = label(left, size=10, color=MUTED, wraplength=260, justify="center")
         self.counters.pack(fill="x")
         self.session_summary = label(left, size=10, color=MUTED, justify="left", wraplength=265)
         self.session_summary.pack(fill="x", pady=(15, 0))
-        artwork = "Pet artwork: local status treatments\n" if isinstance(self.pet, PetAppearance) else "Pet artwork: local PNG export\n" if self.pet else ""
-        label(left, artwork + "AI activity: test signals only\nMicrophone: off · no audio captured",
+        self.prism_status = label(left, size=10, color=MUTED, justify="left", wraplength=265)
+        self.prism_status.pack(fill="x", pady=(8, 0))
+        label(left, "AI activity: test signals only\nMicrophone: off · no audio captured",
               10, MUTED, justify="left").pack(anchor="w", side="bottom", pady=(15, 0))
 
         right = tk.Frame(body, bg=BG)
@@ -320,6 +348,62 @@ class App:
                        activeforeground=TEXT, font=(FONT, 10), takefocus=True).pack(side="right")
         self.footer = label(shell, self.message, 9, MUTED, anchor="w", justify="left", wraplength=990)
         self.footer.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+
+    def update_pet_choices(self):
+        self.pet_entries = self.library.entries()
+        self.pet_select["values"] = list(self.pet_entries.values())
+        self.pet_choice.set(self.pet_entries.get(self.selected_pet, "Command-line pet (temporary)"))
+        self.delete_pet_button.config(state="normal" if self.selected_pet not in (None, "robot", "diogenes") else "disabled")
+
+    def apply_pet(self, key):
+        pet = self.library.select(key)
+        self.selected_pet, self.pet = key, pet
+        self.buddy.pet = pet
+        self.buddy.last_mood = None
+        if self.compact is not None:
+            self.compact_buddy.pet = pet
+            self.compact_buddy.last_mood = None
+        self.update_pet_choices()
+        self.render()
+
+    def choose_pet(self, event=None):
+        key = next((key for key, name in self.pet_entries.items() if name == self.pet_choice.get()), None)
+        if key is None:
+            return
+        try:
+            self.apply_pet(key)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.update_pet_choices()
+            messagebox.showerror("Could not select pet", str(exc), parent=self.root)
+
+    def import_pet(self):
+        source = filedialog.askopenfilename(parent=self.root, title="Import a pet", filetypes=[("Pet PNG or appearance JSON", "*.png *.json"), ("All files", "*")])
+        if not source:
+            return
+        name = simpledialog.askstring("Pet name", "Name this pet:", initialvalue=Path(source).stem, parent=self.root)
+        if name is None:
+            return
+        try:
+            key = self.library.import_pet(source, name)
+            self.apply_pet(key)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.update_pet_choices()
+            messagebox.showerror("Could not import pet", str(exc), parent=self.root)
+
+    def delete_pet(self):
+        key = self.selected_pet
+        if key in (None, "robot", "diogenes"):
+            return
+        name = self.pet_entries.get(key, "this pet")
+        if not messagebox.askyesno("Delete imported pet", f"Delete the local copy of {name}?\n\nThe original file and any online pet are not changed.", parent=self.root):
+            return
+        try:
+            self.apply_pet(self.library.default())
+            self.library.delete(key)
+            self.update_pet_choices()
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            self.update_pet_choices()
+            messagebox.showerror("Could not delete pet", str(exc), parent=self.root)
 
     def scroll_main(self, event):
         if event.widget.winfo_toplevel() == self.root:
@@ -433,6 +517,11 @@ class App:
             widget.config(state="disabled" if self.started else "normal", disabledbackground=CARD, disabledforeground=MUTED)
         self.mode_select.config(state="disabled" if self.started else "readonly")
         mood = self.model.mood()
+        if self.prism:
+            self.prism.set_state(display_state(self.model))
+            self.prism_status.config(text=f"Prism: {self.prism.status}")
+        else:
+            self.prism_status.config(text="Prism: not paired")
         queue = self.model.queue()
         signature = (mood, self.model.status(), tuple(self.model.counts()),
                      tuple((a.key, a.count) for a in queue),
@@ -526,6 +615,8 @@ class App:
         self.model.tick()
         self.persist()
         self.running = False
+        if self.prism:
+            self.prism.close()
         self.root.destroy()
 
 
@@ -538,9 +629,8 @@ def main():
     appearance.add_argument("--pet-config", type=Path, help="Use a local appearance manifest with per-status pot treatments")
     appearance.add_argument("--default-buddy", action="store_true", help="Use the original robot instead of any project pet artwork")
     args = parser.parse_args()
-    default_appearance = Path(__file__).resolve().parents[1] / "assets" / "pets" / "diogenes" / "appearance.json"
-    if not args.pet_sheet and not args.pet_config and not args.default_buddy and default_appearance.is_file():
-        args.pet_config = default_appearance
+    if args.default_buddy:
+        args.pet_config = False
     if hasattr(ctypes, "windll"):
         try:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)

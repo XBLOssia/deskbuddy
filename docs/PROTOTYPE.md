@@ -11,6 +11,7 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 ## What works now
 
 - Diogenes V2 artwork with a white/cobalt animated default and four static status pot treatments; gentle animation is off by default.
+- A pet selector with local import and deletion; the selected pet appears in both windows and persists across restarts. See [pet instructions](PETS.md).
 - Optional exported Codex pet PNG artwork via `--pet-sheet`; `--default-buddy` restores the original robot. See [pet integration](PETS.md).
 - A 240-by-240 artwork preview for the ESP32-S3-LCD-1.3 prism.
 - A real countdown or count-up timer, a time bar, pause, resume and reset.
@@ -26,7 +27,7 @@ Try **10 sec test**, then **Approval**, then **Test name alert**. The name alert
 
 ## Real and simulated inputs
 
-The timer is functional. AI states and name alerts are manually triggered tests. They are labeled in the controls, alert text and floating view. There is no microphone capture, speech model, live ChatGPT/Codex adapter, network listener, serial connection, tray icon or startup registration in this version. The floating window is a regular interactive window, not a click-through full-screen overlay.
+The timer is functional. AI states and name alerts are manually triggered tests. They are labeled in the controls, alert text and floating view. There is no microphone capture, speech model, live ChatGPT/Codex adapter, tray icon or startup registration in this version. The floating window is a regular interactive window, not a click-through full-screen overlay.
 
 Simulated sessions and name alerts do not survive a restart. Timer state does: a running countdown continues to elapse while the application is closed or the PC sleeps. An overdue timer shows its completion notice when the app next opens or resumes. A paused timer remains paused. There is no notification while the app is closed. Closing the main window also closes the floating view; minimizing the main window leaves the floating view available.
 
@@ -36,9 +37,9 @@ Saved files are validated before loading and replaced atomically when saving. If
 
 ## Hardware direction
 
-The confirmed target is the **ESP32-S3-LCD-1.3 prism specified by Joe Bentham's desk-buddy repository**, with its connected PC running the host companion. Hardware is not available yet. No board is needed to develop or run this prototype.
+The confirmed target is the **ESP32-S3-LCD-1.3 prism specified by Joe Bentham's desk-buddy repository**. A board has been tested over USB and local Wi-Fi. No board is needed to run the desktop prototype.
 
-Plan USB as the first transport; keep all application state and name recognition on the connected PC. The display receives a small state snapshot. Physical firmware work and real serial/tap/disconnect tests are later stages. The preview establishes the artwork resolution, not physical display legibility, rendering compatibility or hardware support.
+The [experimental prism firmware](../firmware/prism_test/README.md) shows a static image and a basic paired Wi-Fi status label. It does not yet show timer values, alternate pets or live AI events. USB is used for initial Wi-Fi setup and pairing. Tap behavior, recovery and physical legibility still need further testing.
 
 This is tested on Windows. Python/Tk may allow other host platforms later, but macOS/Linux packaging and mixed-DPI monitor movement have not been verified.
 
@@ -53,4 +54,4 @@ The smoke check renders both windows using temporary state and exits. It does no
 
 Automated checks cover timer pause/resume, overdue recovery, count-up, persistence, stale/duplicate simulated turn events, two-session independence, alert ordering, acknowledgement isolation, invalid durations and saved-state validation. Windows UI checks covered the main layout at 250% display scaling, a real ten-second countdown, overlapping name/input/timer alerts, acknowledgement from both windows, and F1 from the floating view. The main view can scroll when content exceeds the window; focused controls are brought into view.
 
-Screen-reader behavior, mixed-DPI/multi-monitor placement, actual OS sleep/wake, and physical hardware remain unverified. Restart and sleep time jumps were covered in model tests; those do not replace OS or device checks.
+Screen-reader behavior, mixed-DPI/multi-monitor placement, actual OS sleep/wake, and extended physical-hardware behavior remain unverified. Restart and sleep time jumps were covered in model tests; those do not replace OS or device checks.
