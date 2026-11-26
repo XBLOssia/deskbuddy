@@ -11,7 +11,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 
 from .model import Model, SESSION_LABELS, load_state, save_state
 from .pet_library import PetLibrary
-from .prism import PrismLink, display_state, load_pairing
+from .prism import PrismLink, display_snapshot, load_pairing
 from .sprites import PetAppearance, PetSpriteSheet
 
 
@@ -518,7 +518,7 @@ class App:
         self.mode_select.config(state="disabled" if self.started else "readonly")
         mood = self.model.mood()
         if self.prism:
-            self.prism.set_state(display_state(self.model))
+            self.prism.set_snapshot(display_snapshot(self.model, self.started))
             self.prism_status.config(text=f"Prism: {self.prism.status}")
         else:
             self.prism_status.config(text="Prism: not paired")

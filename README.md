@@ -50,8 +50,8 @@ Pet-library synchronization is manual.
 ## Development status
 
 There is no live AI adapter, microphone capture, tray icon or startup service.
-The experimental prism firmware displays a static pet and basic timer/test
-status over paired local Wi-Fi. See [prism setup and limitations](firmware/prism_test/README.md).
+The experimental prism firmware displays Diogenes status artwork and a timer
+over paired local Wi-Fi. See [prism setup and limitations](firmware/prism_test/README.md).
 
 The next steps are a verified Codex/ChatGPT Work event adapter, opt-in local name
 recognition, and richer prism output. Read the [prototype guide](docs/PROTOTYPE.md)

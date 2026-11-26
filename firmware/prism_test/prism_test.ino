@@ -27,18 +27,49 @@ String command;
 WiFiServer server(4210);
 WiFiClient client;
 String incoming, state = "OFFLINE";
+String phase = "N";
+unsigned long seconds = 0;
+int fraction = 0;
 unsigned long clientStarted = 0, lastMessage = 0;
+
+void drawFooter() {
+  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : state == "INPUT TEST" || state == "NAME TEST" ? TFT_ORANGE : TFT_CYAN;
+  display.fillRect(0, 208, 240, 32, TFT_BLACK);
+  display.setTextDatum(middle_center);
+  display.setTextColor(color, TFT_BLACK);
+  display.drawString(state, 120, 213, 1);
+  if (phase != "N" && state != "OFFLINE") {
+    char clock[32];
+    unsigned long h = seconds / 3600, m = (seconds / 60) % 60, s = seconds % 60;
+    if (h) snprintf(clock, sizeof(clock), "%lu:%02lu:%02lu", h, m, s);
+    else snprintf(clock, sizeof(clock), "%02lu:%02lu", m, s);
+    String text = (phase.startsWith("P") ? "PAUSED " : phase == "F" ? "DONE " : "") + String(clock);
+    display.drawString(text, 120, 225, 2);
+    display.fillRect(20, 237, 200, 3, TFT_DARKGREY);
+    display.fillRect(20, 237, fraction / 5, 3, color);
+  }
+}
 
 void drawPet() {
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
-  display.setSwapBytes(true);
-  display.pushImage(24, 16, 192, 208, pet);
-  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : state == "INPUT TEST" || state == "NAME TEST" ? TFT_ORANGE : TFT_CYAN;
-  display.fillRect(0, 216, 240, 24, TFT_BLACK);
-  display.setTextDatum(middle_center);
-  display.setTextColor(color, TFT_BLACK);
-  display.drawString(state, 120, 228, 2);
+  if (state == "WORKING TEST" || state == "TIMER RUNNING")
+    display.drawJpg(pet_working, sizeof(pet_working), 24, 0);
+  else if (state == "INPUT TEST")
+    display.drawJpg(pet_attention, sizeof(pet_attention), 24, 0);
+  else if (state == "NAME TEST")
+    display.drawJpg(pet_name, sizeof(pet_name), 24, 0);
+  else if (state == "TIMER DONE" || state == "REPLY TEST")
+    display.drawJpg(pet_done, sizeof(pet_done), 24, 0);
+  else
+    display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
+  drawFooter();
+}
+
+bool digitsOnly(const String& value) {
+  if (!value.length() || value.length() > 7) return false;
+  for (unsigned i = 0; i < value.length(); i++) if (!isDigit(value[i])) return false;
+  return true;
 }
 
 void handleCommand(const String& line) {
@@ -102,12 +133,24 @@ void loop() {
     char c = client.read();
     if (c == '\n') {
       int tab = incoming.indexOf('\t');
-      String key = prefs.getString("key", ""), next = incoming.substring(tab + 1);
+      int t2 = incoming.indexOf('\t', tab + 1), t3 = incoming.indexOf('\t', t2 + 1);
+      int t4 = incoming.indexOf('\t', t3 + 1), t5 = incoming.indexOf('\t', t4 + 1);
+      String key = prefs.getString("key", "");
+      String next = incoming.substring(t2 + 1, t3), nextPhase = incoming.substring(t3 + 1, t4);
+      String secondsText = incoming.substring(t4 + 1, t5), fractionText = incoming.substring(t5 + 1);
       bool allowed = next == "IDLE" || next == "WORKING TEST" || next == "TIMER RUNNING" ||
                      next == "INPUT TEST" || next == "NAME TEST" || next == "TIMER DONE" || next == "REPLY TEST";
-      if (tab == 32 && key.length() == 32 && incoming.substring(0, tab) == key && allowed) {
+      bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
+                        nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
+      if (tab == 32 && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
+          key.length() == 32 && incoming.substring(0, tab) == key &&
+          incoming.substring(tab + 1, t2) == "V2" && allowed && validPhase &&
+          digitsOnly(secondsText) && digitsOnly(fractionText) &&
+          secondsText.toInt() <= 3599999 && fractionText.toInt() <= 1000) {
         lastMessage = millis();
-        if (state != next) { state = next; drawPet(); }
+        bool changed = state != next;
+        state = next; phase = nextPhase; seconds = secondsText.toInt(); fraction = fractionText.toInt();
+        if (changed) drawPet(); else drawFooter();
         client.println("OK");
       } else client.println("ERR");
       client.stop(); incoming = ""; break;

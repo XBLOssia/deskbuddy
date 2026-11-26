@@ -39,7 +39,7 @@ Saved files are validated before loading and replaced atomically when saving. If
 
 The confirmed target is the **ESP32-S3-LCD-1.3 prism specified by Joe Bentham's desk-buddy repository**. A board has been tested over USB and local Wi-Fi. No board is needed to run the desktop prototype.
 
-The [experimental prism firmware](../firmware/prism_test/README.md) shows a static image and a basic paired Wi-Fi status label. It does not yet show timer values, alternate pets or live AI events. USB is used for initial Wi-Fi setup and pairing. Tap behavior, recovery and physical legibility still need further testing.
+The [experimental prism firmware](../firmware/prism_test/README.md) shows Diogenes status artwork and timer snapshots over paired Wi-Fi. The user reports these are readable at desk distance; status colors are harder to distinguish farther away. It does not yet show alternate pets or live AI events. USB is used for initial Wi-Fi setup and pairing. Tap behavior, recovery and viewing-distance legibility still need further testing.
 
 This is tested on Windows. Python/Tk may allow other host platforms later, but macOS/Linux packaging and mixed-DPI monitor movement have not been verified.
 
