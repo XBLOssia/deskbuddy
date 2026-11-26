@@ -44,6 +44,28 @@ position" option corresponds to the physical orientation tested here; other
 placements should be checked visually. Orientation is not yet integrated into
 the desktop app. USB is still needed for this setup utility.
 
+The setup window can also read the prism's Wi-Fi MAC address over USB and copy
+it to the clipboard. It does not upload or publish the address. The MAC
+diagnostic returned a valid non-placeholder address on the test board; GUI
+clipboard behavior remains to be checked interactively.
+
+**IP settings…** offers DHCP or a static IPv4 address, subnet mask, gateway and
+DNS. Select a genuinely unused address outside the router's DHCP pool, or
+reserve it for the device in the router; this utility cannot establish that an
+address is free. Static values are validated and tried temporarily. The PC
+must reach the paired prism before the device saves them. An unconfirmed trial
+reverts automatically after 45 seconds; use **Restore DHCP via USB** for
+recovery without a pairing file. After a confirmed change, the local pairing
+address is updated; restart Desk Buddy so it reconnects at the new address. If
+the update to the PC file fails, pair again using the new address. Changing to
+a different Wi-Fi network can require new IP settings.
+
+On the physical test board, invalid settings were rejected, DHCP was confirmed
+over Wi-Fi, USB DHCP recovery succeeded, and an unconfirmed trial expired and
+reconnected. The user configured a static address on their router network;
+the paired desktop reached the prism at that address before and after a device
+restart. Validation and pairing do not detect every possible address conflict.
+
 ## Paired desktop link
 
 After setting up Wi-Fi, run `python firmware/prism_test/pair_prism.py <device-ip>`

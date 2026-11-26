@@ -31,6 +31,54 @@ String phase = "N";
 unsigned long seconds = 0;
 int fraction = 0;
 unsigned long clientStarted = 0, lastMessage = 0;
+bool networkTrial = false;
+unsigned long trialStarted = 0;
+String trialConfig;
+
+bool configureAddress(const String& config) {
+  if (config == "dhcp") {
+    IPAddress zero(0, 0, 0, 0);
+    return WiFi.config(zero, zero, zero, zero);
+  }
+  int a = config.indexOf(','), b = config.indexOf(',', a + 1), c = config.indexOf(',', b + 1);
+  if (a < 1 || b <= a + 1 || c <= b + 1 || config.indexOf(',', c + 1) >= 0) return false;
+  IPAddress ip, gateway, mask, dns;
+  if (!ip.fromString(config.substring(0, a)) || !gateway.fromString(config.substring(a + 1, b)) ||
+      !mask.fromString(config.substring(b + 1, c)) || !dns.fromString(config.substring(c + 1))) return false;
+  if (ip == IPAddress(0, 0, 0, 0) || gateway == IPAddress(0, 0, 0, 0) ||
+      mask == IPAddress(0, 0, 0, 0) || dns == IPAddress(0, 0, 0, 0)) return false;
+  return WiFi.config(ip, gateway, mask, dns);
+}
+
+bool connectWithConfig(const String& config) {
+  String ssid = prefs.getString("ssid", "");
+  if (!ssid.length()) return false;
+  WiFi.disconnect();
+  if (!configureAddress(config)) return false;
+  WiFi.begin(ssid.c_str(), prefs.getString("pass", "").c_str());
+  unsigned long start = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000) delay(100);
+  return WiFi.status() == WL_CONNECTED;
+}
+
+bool restoreNetwork() {
+  networkTrial = false;
+  return connectWithConfig(prefs.getString("netcfg", "dhcp"));
+}
+
+void startNetworkTrial(const String& config) {
+  if (networkTrial) { Serial.println("ERR network trial already active"); return; }
+  if (!prefs.getString("ssid", "").length()) { Serial.println("ERR set Wi-Fi first"); return; }
+  if (!connectWithConfig(config)) {
+    bool restored = restoreNetwork();
+    Serial.println(restored ? "ERR trial failed; previous network reconnected" : "ERR trial failed; previous settings retained but reconnect failed");
+    return;
+  }
+  trialConfig = config;
+  networkTrial = true;
+  trialStarted = millis();
+  Serial.println("OK " + WiFi.localIP().toString());
+}
 
 void drawFooter() {
   uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : state == "INPUT TEST" || state == "NAME TEST" ? TFT_ORANGE : TFT_CYAN;
@@ -101,6 +149,29 @@ void handleCommand(const String& line) {
   } else if (line == "S") {
     if (WiFi.status() == WL_CONNECTED) Serial.println("OK " + WiFi.localIP().toString());
     else Serial.println("ERR not connected");
+  } else if (line == "M") {
+    Serial.println("OK " + WiFi.macAddress());
+  } else if (line == "D") {
+    startNetworkTrial("dhcp");
+  } else if (line.startsWith("A\t")) {
+    startNetworkTrial(line.substring(2));
+  } else if (line == "C") {
+    if (!networkTrial) { Serial.println("ERR no network trial"); return; }
+    if (!prefs.putString("netcfg", trialConfig)) {
+      bool restored = restoreNetwork();
+      Serial.println(restored ? "ERR could not save; previous network reconnected" : "ERR could not save; previous settings retained but reconnect failed");
+      return;
+    }
+    networkTrial = false;
+    Serial.println("OK settings saved");
+  } else if (line == "X") {
+    if (networkTrial && !restoreNetwork()) { Serial.println("ERR previous settings retained but reconnect failed"); return; }
+    Serial.println("OK previous settings restored");
+  } else if (line == "B") {
+    networkTrial = false;
+    if (!prefs.putString("netcfg", "dhcp")) { Serial.println("ERR could not save DHCP"); return; }
+    if (connectWithConfig("dhcp")) Serial.println("OK DHCP restored; " + WiFi.localIP().toString());
+    else Serial.println("OK DHCP saved; reconnect or configure Wi-Fi");
   } else Serial.println("ERR unknown command");
 }
 
@@ -114,11 +185,15 @@ void setup() {
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
   String ssid = prefs.getString("ssid", "");
-  if (ssid.length()) WiFi.begin(ssid.c_str(), prefs.getString("pass", "").c_str());
+  if (ssid.length()) {
+    if (!configureAddress(prefs.getString("netcfg", "dhcp"))) configureAddress("dhcp");
+    WiFi.begin(ssid.c_str(), prefs.getString("pass", "").c_str());
+  }
   server.begin();
   Serial.println("Desk Buddy display test ready");
 }
 void loop() {
+  if (networkTrial && millis() - trialStarted > 45000) restoreNetwork();
   while (Serial.available()) {
     char c = Serial.read();
     if (c == '\n') { handleCommand(command); command = ""; }
