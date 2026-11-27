@@ -1,10 +1,13 @@
 import json
+import queue
+import socket
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from deskbuddy.model import Model
-from deskbuddy.prism import display_state, display_snapshot, load_pairing
+from deskbuddy.prism import PrismLink, display_state, display_snapshot, load_pairing
 
 
 class PrismTest(unittest.TestCase):
@@ -34,15 +37,19 @@ class PrismTest(unittest.TestCase):
         now = [100.0]
         model = Model(clock=lambda: now[0])
         model.configure_timer('test', 1, 'down')
-        self.assertEqual(display_snapshot(model, False), ('IDLE', 'N', 0, 0))
+        self.assertEqual(display_snapshot(model, False), ('IDLE', 'N', 0, 0, 0, 0))
         model.start_timer()
         now[0] += 15
-        self.assertEqual(display_snapshot(model, True), ('TIMER RUNNING', 'RD', 45, 750))
+        self.assertEqual(display_snapshot(model, True), ('TIMER RUNNING', 'RD', 45, 750, 0, 0))
         model.test_name()
-        self.assertEqual(display_snapshot(model, True), ('NAME TEST', 'RD', 45, 750))
+        model.test_name()
+        self.assertEqual(display_snapshot(model, True), ('NAME TEST', 'RD', 45, 750, 1, 0))
+        model.update_session('demo', 'Demo', 1, 'approval')
         model.pause_timer()
         now[0] += 10
-        self.assertEqual(display_snapshot(model, True), ('NAME TEST', 'PD', 45, 750))
+        self.assertEqual(display_snapshot(model, True), ('NAME TEST', 'PD', 45, 750, 2, 0))
+        model.acknowledge('demo:name')
+        self.assertEqual(display_snapshot(model, True), ('INPUT TEST', 'PD', 45, 750, 1, 0))
 
     def test_countup_and_finished_snapshots(self):
         now = [20.0]
@@ -50,13 +57,217 @@ class PrismTest(unittest.TestCase):
         model.configure_timer('test', 1, 'up')
         model.start_timer()
         now[0] += 75
-        self.assertEqual(display_snapshot(model, True), ('TIMER RUNNING', 'RU', 75, 1000))
+        self.assertEqual(display_snapshot(model, True), ('TIMER RUNNING', 'RU', 75, 1000, 0, 0))
         model.reset_timer()
         model.configure_timer('test', 1, 'down')
         model.start_timer()
         now[0] += 60
         model.tick()
-        self.assertEqual(display_snapshot(model, True), ('TIMER DONE', 'F', 0, 0))
+        self.assertEqual(display_snapshot(model, True), ('TIMER DONE', 'F', 0, 0, 1, 0))
+
+    def test_prism_count_bounds(self):
+        now = [0.0]
+        model = Model(clock=lambda: now[0])
+        for i in range(103):
+            model.notify(f'notice:{i}', 'reply', 'Ready', '', simulated=True)
+        self.assertEqual(display_snapshot(model, False), ('REPLY TEST', 'N', 0, 0, 100, 0))
+        now[0] += 15
+        self.assertEqual(display_snapshot(model, False), ('IDLE', 'N', 0, 0, 100, 100))
+
+    def test_link_switches_between_unconfigured_scheduled_and_manual_protocol(self):
+        messages = queue.Queue()
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def settimeout(self, value): pass
+            def sendall(self, value):
+                self.response = b'ERR\n' if value.endswith(b'\tCAPS\n') else b'OK\n'
+                messages.put(value.decode('ascii'))
+            def recv(self, size): return self.response
+        with patch('deskbuddy.prism.socket.create_connection', return_value=Connection()):
+            link = PrismLink('192.0.2.10', 'a' * 32)
+            try:
+                self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                self.assertIn('\tV2\t', messages.get(timeout=2))
+                link.set_schedule(0, '20261126_night')
+                self.assertTrue(messages.get(timeout=2).endswith('\t0\t20261126_night\n'))
+                link.set_schedule(None, None)
+                self.assertTrue(messages.get(timeout=2).endswith('\tM\tmanual\n'))
+                # Repeated disabled updates must not revert to V2.
+                link.set_schedule(None, None)
+                link.set_snapshot(('TIMER RUNNING', 'RD', 20, 200))
+                self.assertTrue(messages.get(timeout=2).endswith('\tM\tmanual\n'))
+                for bad in ((-1, 'slot'), (101, 'slot'), (True, 'slot'), (10, 'bad\tslot'), (10, 'x' * 33)):
+                    with self.subTest(bad=bad), self.assertRaises(ValueError):
+                        link.set_schedule(*bad)
+            finally:
+                link.close()
+                link.thread.join(timeout=2)
+
+    def test_explicit_clear_retries_after_connection_failure(self):
+        messages = queue.Queue()
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def settimeout(self, value): pass
+            def sendall(self, value):
+                self.response = b'ERR\n' if value.endswith(b'\tCAPS\n') else b'OK\n'
+                messages.put(value.decode('ascii'))
+            def recv(self, size): return self.response
+        attempts = queue.Queue()
+        count = [0]
+        def connect(*args, **kwargs):
+            count[0] += 1
+            attempts.put(True)
+            if count[0] == 1:
+                raise socket.timeout('offline')
+            return Connection()
+        with patch('deskbuddy.prism.socket.create_connection', side_effect=connect):
+            link = PrismLink('192.0.2.10', 'a' * 32)
+            try:
+                attempts.get(timeout=2)
+                # Force an explicit reset after restart, even without a prior
+                # in-memory scheduled state.
+                link.set_schedule(None, None, force_clear=True)
+                self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                self.assertTrue(messages.get(timeout=2).endswith('\tM\tmanual\n'))
+            finally:
+                link.close()
+                link.thread.join(timeout=2)
+
+    def test_symbol_mode_preserves_schedule_and_can_return_to_character(self):
+        messages = queue.Queue()
+        class Connection:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def settimeout(self, value): pass
+            def sendall(self, value):
+                self.response = b'ERR\n' if value.endswith(b'\tCAPS\n') else b'OK\n'
+                messages.put(value.decode('ascii'))
+            def recv(self, size): return self.response
+        with patch('deskbuddy.prism.socket.create_connection', return_value=Connection()):
+            link = PrismLink('192.0.2.10', 'a' * 32)
+            try:
+                self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                self.assertIn('\tV2\t', messages.get(timeout=2))
+                link.set_display_mode('symbol')
+                self.assertTrue(messages.get(timeout=2).endswith('\tN\tnone\tsymbol\n'))
+                link.set_schedule(20, 'night_slot')
+                self.assertTrue(messages.get(timeout=2).endswith('\t20\tnight_slot\tsymbol\n'))
+                link.set_snapshot(('NAME TEST', 'RD', 42, 700))
+                self.assertIn('\tV4\tNAME TEST\tRD\t42\t700\t', messages.get(timeout=2))
+                link.set_alert_pulses(True)
+                pulse = messages.get(timeout=2)
+                self.assertIn('\tV5\tNAME TEST\tRD\t42\t700\t', pulse)
+                self.assertTrue(pulse.endswith('\t20\tnight_slot\tsymbol\n'))
+                link.set_snapshot(('INPUT TEST', 'RD', 42, 700))
+                self.assertIn('\tV4\tINPUT TEST\t', messages.get(timeout=2))
+                link.set_display_mode('character')
+                self.assertTrue(messages.get(timeout=2).endswith('\t20\tnight_slot\tcharacter\n'))
+                with self.assertRaises(ValueError):
+                    link.set_display_mode('unknown')
+            finally:
+                link.close()
+                link.thread.join(timeout=2)
+
+    def test_count_protocol_preserves_settings_and_sends_count_only_changes(self):
+        messages = queue.Queue()
+
+        def exchange(link, message):
+            messages.put(message)
+            return b'OK V6' if message.endswith('\tCAPS\n') else b'OK'
+
+        with patch.object(PrismLink, 'exchange', exchange):
+            link = PrismLink('192.0.2.10', 'a' * 32)
+            try:
+                self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                self.assertTrue(messages.get(timeout=2).endswith('\tV6\tIDLE\tN\t0\t0\tN\tnone\tkeep\t0\t0\n'))
+                link.set_schedule(20, 'night_slot')
+                self.assertTrue(messages.get(timeout=2).endswith('\t20\tnight_slot\tkeep\t0\t0\n'))
+                link.set_display_mode('symbol')
+                self.assertTrue(messages.get(timeout=2).endswith('\t20\tnight_slot\tsymbol\t0\t0\n'))
+                link.set_alert_pulses(True)
+                messages.get(timeout=2)
+                link.set_snapshot(('NAME TEST', 'PD', 42, 700, 2))
+                self.assertTrue(messages.get(timeout=2).endswith('\tV6\tNAME TEST\tPD\t42\t700\t20\tnight_slot\tsymbol\t1\t2\n'))
+                link.set_snapshot(('NAME TEST', 'PD', 42, 700, 3))
+                self.assertTrue(messages.get(timeout=2).endswith('\t20\tnight_slot\tsymbol\t1\t3\n'))
+                link.set_snapshot(('INPUT TEST', 'PD', 42, 700, 0))
+                self.assertTrue(messages.get(timeout=2).endswith('\tV6\tINPUT TEST\tPD\t42\t700\t20\tnight_slot\tsymbol\t0\t0\n'))
+            finally:
+                link.close()
+                link.thread.join(timeout=2)
+
+    def test_badge_negotiation_and_clearing_preserve_legacy_firmware(self):
+        for badge_cap in (b'OK V7', b'ERR'):
+            messages = queue.Queue()
+
+            def exchange(link, message):
+                messages.put(message)
+                if message.endswith('\tCAPS BADGE\n'):
+                    return badge_cap
+                if message.endswith('\tCAPS\n'):
+                    return b'OK V6'
+                return b'OK'
+
+            with self.subTest(badge_cap=badge_cap), patch.object(PrismLink, 'exchange', exchange):
+                link = PrismLink('192.0.2.10', 'a' * 32)
+                try:
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                    self.assertIn('\tV6\tIDLE\t', messages.get(timeout=2))
+                    link.set_snapshot(('WORKING TEST', 'RD', 10, 200, 2, 2))
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS BADGE\n'))
+                    version = 'V7' if badge_cap == b'OK V7' else 'V6'
+                    suffix = '\t2' if version == 'V7' else ''
+                    self.assertTrue(messages.get(timeout=2).endswith(
+                        f'\t{version}\tWORKING TEST\tRD\t10\t200\tN\tnone\tkeep\t0\t2{suffix}\n'))
+                    link.set_snapshot(('WORKING TEST', 'RD', 9, 180, 0, 0))
+                    cleared = '\t0' if version == 'V7' else ''
+                    self.assertTrue(messages.get(timeout=2).endswith(f'\tkeep\t0\t0{cleared}\n'))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
+
+    def test_idle_sleep_combines_with_brightness_and_falls_back_on_old_firmware(self):
+        for sleep_cap in (b'OK V8', b'ERR'):
+            messages = queue.Queue()
+
+            def exchange(link, message):
+                messages.put(message)
+                if message.endswith('\tCAPS SLEEP\n'):
+                    return sleep_cap
+                if message.endswith('\tCAPS\n'):
+                    return b'OK V6'
+                return b'OK'
+
+            with self.subTest(sleep_cap=sleep_cap), patch.object(PrismLink, 'exchange', exchange):
+                link = PrismLink('192.0.2.10', 'a' * 32)
+                try:
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                    self.assertIn('\tV6\tIDLE\t', messages.get(timeout=2))
+                    link.set_schedule(0, 'night')
+                    self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t0\n'))
+                    link.set_idle_sleep(5)
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS SLEEP\n'))
+                    setting = messages.get(timeout=2)
+                    if sleep_cap == b'OK V8':
+                        self.assertIn('\tV8\tIDLE\t', setting)
+                        self.assertTrue(setting.endswith('\t0\tnight\tkeep\t0\t0\t0\t5\n'))
+                    else:
+                        self.assertIn('\tV6\tIDLE\t', setting)
+                        self.assertTrue(setting.endswith('\t0\tnight\tkeep\t0\t0\n'))
+                        self.assertFalse(link.idle_sleep_supported)
+                    link.set_idle_sleep(0)
+                    cleared = messages.get(timeout=2)
+                    self.assertIn('\t0\tnight\tkeep\t', cleared)
+                    self.assertTrue(cleared.endswith('\t0\t0\t0\t0\n' if sleep_cap == b'OK V8' else '\t0\t0\n'))
+                    with self.assertRaises(ValueError):
+                        link.set_idle_sleep(1441)
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
 
 if __name__ == '__main__':
     unittest.main()

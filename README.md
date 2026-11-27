@@ -5,8 +5,8 @@ expressive pet. Built with Python and Tkinter, with no third-party runtime
 packages or API keys.
 
 This is a desktop prototype with an experimental **ESP32-S3-LCD-1.3 prism** output.
-The timer works now. AI activity and name-call alerts are labeled simulations;
-live ChatGPT/Codex events and microphone recognition are planned.
+The timer works now. An opt-in pilot accepts local Codex activity. The manually
+triggered AI and name-call signals are labeled simulations.
 
 Inspired by [Joe Bentham's desk-buddy](https://github.com/joebentham/desk-buddy),
 [MakerSteele's linear-clock-app](https://github.com/MakerSteele/linear-clock-app)
@@ -30,10 +30,18 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 ## What works
 
 - Countdown and count-up timers, a visible time bar, pause/resume and restart recovery.
-- Persistent alerts with priority: name call, AI input needed, timer finished, reply ready.
+- Name calls and timer completion stay on top. New replies can briefly take the foreground, then move to a green badge after 15 seconds.
+- Both companion views and the current prism firmware show the pending alert total, including the current notice. The desktop breaks stacked notices down by type. Repeated occurrences grouped under one notice count once.
+- Optional prism brightness pulses distinguish a name alert from timer completion.
+- Optional **Prism sleep** turns the backlight off after an idle period. The default delay is five minutes.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
+- **View → Codex activity…** selects a project or Windows profile for the local
+  Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
 - A movable, always-on-top floating view; open it with **Ctrl+M**.
-- Keyboard controls: **F1** name test, **F2** working, **F3** approval, **F4** ready reply.
+- Keyboard controls: **F1** name test, **F2** working, **F3** approval, **F4** ready reply, **F5** dismiss the current notice from either companion window.
+- Press **F6** to review and acknowledge individual alerts or resolve a waiting
+  test request. Click the green badge to jump to a finished reply.
+- **F11** maximizes or restores the main and floating windows. Use **View** (**Alt+V**) to jump to a section, **Page Up/Down** to scroll, and **Tab / Shift+Tab** to bring each control into view.
 - Diogenes V2, with an animated white/cobalt default and four static status pot designs.
 - A local pet changer: select the included pets, import sprite sheets or appearance manifests, and delete imported copies.
 - Reduced motion by default; gentle animation is opt-in.
@@ -49,12 +57,16 @@ Pet-library synchronization is manual.
 
 ## Development status
 
-There is no live AI adapter, microphone capture, tray icon or startup service.
+Microphone capture, tray integration and startup registration are planned.
 The experimental prism firmware displays Diogenes status artwork and a timer
-over paired local Wi-Fi. See [prism setup and limitations](firmware/prism_test/README.md).
+over paired local Wi-Fi. Choose character or enlarged-symbol view in the
+companion, and use **Prism setup…** beside the preview for device setup. The
+desktop can schedule brightness at fixed times or
+sunrise/sunset; the latter requires optional astronomy and time-zone data.
+See [prism setup and limitations](firmware/prism_test/README.md).
 
-The next steps are a verified Codex/ChatGPT Work event adapter, opt-in local name
-recognition, and richer prism output. Read the [prototype guide](docs/PROTOTYPE.md)
+ChatGPT conversations and single-thread watching are separate roadmap items.
+Read the [prototype guide](docs/PROTOTYPE.md)
 for behavior and limits, and [research and implementation direction](docs/RESEARCH.md)
 for the upstream references and integration questions.
 

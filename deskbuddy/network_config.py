@@ -22,3 +22,18 @@ def validate_static(address, mask, gateway, dns):
     if resolver.is_multicast or resolver.is_loopback or resolver.is_unspecified or resolver.is_reserved:
         raise ValueError('Enter a usable DNS server IPv4 address.')
     return str(host), str(network.netmask), str(router), str(resolver)
+
+
+def validate_trial_address(response, expected, paired_host):
+    """Accept only a usable numeric IPv4 address from the USB trial."""
+    try:
+        address = IPv4Address(response)
+    except ValueError as exc:
+        raise ValueError('The prism did not report a valid IPv4 address.') from exc
+    if address.is_multicast or address.is_loopback or address.is_unspecified or address.is_reserved:
+        raise ValueError('The prism reported an unusable IPv4 address.')
+    if expected is not None and str(address) != expected:
+        raise ValueError('The prism reported an unexpected address.')
+    if expected is None and address.is_global and str(address) != paired_host:
+        raise ValueError('The prism reported an unfamiliar public address.')
+    return str(address)

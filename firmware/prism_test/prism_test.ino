@@ -2,6 +2,7 @@
 #include <LovyanGFX.hpp>
 #include <WiFi.h>
 #include <Preferences.h>
+#include <math.h>
 #include "pet.h"
 
 // Display configuration adapted from joebentham/desk-buddy (MIT).
@@ -30,10 +31,144 @@ String incoming, state = "OFFLINE";
 String phase = "N";
 unsigned long seconds = 0;
 int fraction = 0;
+unsigned int pendingAlerts = 0;
+unsigned int parkedReplies = 0;
 unsigned long clientStarted = 0, lastMessage = 0;
 bool networkTrial = false;
 unsigned long trialStarted = 0;
 String trialConfig;
+constexpr uint8_t BACKLIGHT_PIN = 20;
+constexpr uint8_t BACKLIGHT_PWM_BITS = 12;
+constexpr uint32_t BACKLIGHT_PWM_MAX = (1U << BACKLIGHT_PWM_BITS) - 1;
+bool brightnessReady = false;
+uint8_t brightness = 100;
+uint8_t actualBrightness = 100;
+uint8_t drivenBrightness = 255;
+bool alertPulses = false;
+unsigned long pulseStarted = 0, lastPulseUpdate = 0;
+uint16_t idleSleepMinutes = 0;
+uint32_t idleSince = 0;
+bool idleSleepLatched = false;
+constexpr uint16_t MAX_IDLE_SLEEP_MINUTES = 1440;
+bool scheduledBrightness = false, manualOverride = false;
+uint8_t scheduledLevel = 100;
+String scheduledSlot;
+bool symbolView = false;
+
+constexpr uint32_t brightnessDuty(uint8_t percent) {
+  uint32_t duty = (uint32_t(percent) * percent * BACKLIGHT_PWM_MAX + 5000) / 10000;
+  return percent && !duty ? 1 : duty;
+}
+static_assert(brightnessDuty(0) == 0 && brightnessDuty(1) > 0 &&
+              brightnessDuty(25) < brightnessDuty(50) && brightnessDuty(50) < brightnessDuty(75) &&
+              brightnessDuty(100) == BACKLIGHT_PWM_MAX, "Invalid backlight mapping");
+
+constexpr bool idleSleepDue(uint32_t now, uint32_t since, uint16_t minutes) {
+  return minutes && uint32_t(now - since) >= uint32_t(minutes) * 60000U;
+}
+static_assert(!idleSleepDue(59999, 0, 1) && idleSleepDue(60000, 0, 1) &&
+              !idleSleepDue(60000, 0, 0) && idleSleepDue(59999, UINT32_MAX, 1),
+              "Invalid idle sleep timing");
+
+bool isIdleSleeping(uint32_t now) {
+  return state == "IDLE" && idleSleepMinutes &&
+         (idleSleepLatched || idleSleepDue(now, idleSince, idleSleepMinutes));
+}
+
+void restartIdleTimer(uint32_t now) {
+  idleSince = now;
+  idleSleepLatched = false;
+}
+
+bool writeBacklight(uint8_t percent) {
+  if (!brightnessReady || percent > 100) return false;
+  if (drivenBrightness == percent) return true;
+  // Approximate perceptual brightness with a gamma-2 curve. Preserve true off
+  // and full scale, and retain a nonzero PWM step for any nonzero setting.
+  if (!ledcWrite(BACKLIGHT_PIN, brightnessDuty(percent))) return false;
+  drivenBrightness = percent;
+  return true;
+}
+
+bool setBrightness(uint8_t percent) {
+  if (actualBrightness == percent && drivenBrightness <= 100) return true;
+  if (!writeBacklight(isIdleSleeping(millis()) ? 0 : percent)) return false;
+  actualBrightness = percent;
+  return true;
+}
+
+void updateDisplayBrightness(unsigned long now) {
+  if (isIdleSleeping(now)) {
+    idleSleepLatched = true;
+    writeBacklight(0);
+    return;
+  }
+  if (!alertPulses || actualBrightness == 0 || state == "OFFLINE") {
+    writeBacklight(actualBrightness);
+    return;
+  }
+  if (now - lastPulseUpdate < 20) return;
+  lastPulseUpdate = now;
+  unsigned long elapsed = now - pulseStarted;
+  unsigned long period = 4000;
+  float depth = .28f;
+  if (state == "NAME TEST") {
+    // Two smooth dips, then a steady interval.
+    elapsed %= 2400;
+    if (elapsed >= 1400) {
+      writeBacklight(actualBrightness);
+      return;
+    }
+    period = 700;
+    depth = .44f;
+  }
+  float dip = (1.0f - cosf(6.2831853f * (elapsed % period) / period)) * .5f;
+  uint8_t target = lroundf(actualBrightness * (1.0f - depth * dip));
+  writeBacklight(target ? target : 1);
+}
+
+bool validSlot(const String& slot) {
+  if (!slot.length() || slot.length() > 32) return false;
+  for (unsigned i = 0; i < slot.length(); i++) {
+    char c = slot[i];
+    if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+          (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+  }
+  return true;
+}
+
+bool saveSchedule(bool active, const String& slot, uint8_t level, bool overridden) {
+  String saved = active ? slot + "," + String(level) + "," + (overridden ? "1" : "0") : "manual";
+  return prefs.getString("sched", "manual") == saved || prefs.putString("sched", saved) > 0;
+}
+
+void loadSchedule() {
+  String saved = prefs.getString("sched", "manual");
+  if (saved == "manual") return;
+  int a = saved.indexOf(','), b = saved.indexOf(',', a + 1);
+  if (a < 1 || b <= a + 1 || saved.indexOf(',', b + 1) >= 0) return;
+  String slot = saved.substring(0, a), level = saved.substring(a + 1, b), overridden = saved.substring(b + 1);
+  if (!validSlot(slot) || !level.length() || level.length() > 3 || (overridden != "0" && overridden != "1")) return;
+  for (unsigned i = 0; i < level.length(); i++) if (!isDigit(level[i])) return;
+  if (level.toInt() > 100) return;
+  scheduledBrightness = true; scheduledSlot = slot; scheduledLevel = level.toInt(); manualOverride = overridden == "1";
+}
+
+bool setScheduledBrightness(const String& level, const String& slot) {
+  if (level == "M" && slot == "manual") {
+    if (!saveSchedule(false, "", 0, false)) return false;
+    scheduledBrightness = false; manualOverride = false; scheduledSlot = "";
+    return setBrightness(brightness);
+  }
+  if (!validSlot(slot) || !level.length() || level.length() > 3) return false;
+  for (unsigned i = 0; i < level.length(); i++) if (!isDigit(level[i])) return false;
+  if (level.toInt() > 100) return false;
+  uint8_t target = level.toInt();
+  bool overridden = scheduledBrightness && scheduledSlot == slot && manualOverride;
+  if (!saveSchedule(true, slot, target, overridden)) return false;
+  scheduledBrightness = true; scheduledSlot = slot; scheduledLevel = target; manualOverride = overridden;
+  return overridden || setBrightness(target);
+}
 
 bool configureAddress(const String& config) {
   if (config == "dhcp") {
@@ -83,34 +218,68 @@ void startNetworkTrial(const String& config) {
 void drawFooter() {
   uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : state == "INPUT TEST" || state == "NAME TEST" ? TFT_ORANGE : TFT_CYAN;
   display.fillRect(0, 208, 240, 32, TFT_BLACK);
-  display.setTextDatum(middle_center);
   display.setTextColor(color, TFT_BLACK);
-  display.drawString(state, 120, 213, 1);
+  if (pendingAlerts) {
+    display.setTextDatum(middle_left);
+    display.drawString(state, 16, 215, 1);
+    display.setTextDatum(middle_right);
+    display.setTextColor(TFT_WHITE, TFT_BLACK);
+    String badge = pendingAlerts >= 100 ? "99+ ALERTS" :
+                   pendingAlerts == 1 ? "1 ALERT" : String(pendingAlerts) + " ALERTS";
+    display.drawString(badge, 224, 215, 2);
+  } else {
+    display.setTextDatum(middle_center);
+    display.drawString(state, 120, 213, 1);
+  }
   if (phase != "N" && state != "OFFLINE") {
     char clock[32];
     unsigned long h = seconds / 3600, m = (seconds / 60) % 60, s = seconds % 60;
     if (h) snprintf(clock, sizeof(clock), "%lu:%02lu:%02lu", h, m, s);
     else snprintf(clock, sizeof(clock), "%02lu:%02lu", m, s);
     String text = (phase.startsWith("P") ? "PAUSED " : phase == "F" ? "DONE " : "") + String(clock);
-    display.drawString(text, 120, 225, 2);
+    display.setTextDatum(middle_center);
+    display.setTextColor(color, TFT_BLACK);
+    display.drawString(text, 120, pendingAlerts ? 229 : 225, 2);
     display.fillRect(20, 237, 200, 3, TFT_DARKGREY);
     display.fillRect(20, 237, fraction / 5, 3, color);
+  }
+}
+
+void drawReplyBadge() {
+  if (!parkedReplies) return;
+  const uint16_t green = display.color565(80, 225, 113);
+  display.fillRect(202, 4, 34, 34, green);
+  if (parkedReplies > 1) {
+    display.setTextDatum(middle_center);
+    display.setTextColor(TFT_BLACK, green);
+    display.drawString(parkedReplies >= 100 ? String("99+") : String(parkedReplies), 219, 21, 2);
   }
 }
 
 void drawPet() {
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
-  if (state == "WORKING TEST" || state == "TIMER RUNNING")
+  if (symbolView && (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING"))
+    display.drawPng(symbol_working, sizeof(symbol_working), 16, 0);
+  else if (symbolView && state == "INPUT TEST")
+    display.drawPng(symbol_attention, sizeof(symbol_attention), 16, 0);
+  else if (symbolView && state == "NAME TEST")
+    display.drawPng(symbol_name, sizeof(symbol_name), 16, 0);
+  else if (symbolView && (state == "TIMER DONE" || state == "REPLY TEST" || state == "CODEX READY"))
+    display.drawPng(symbol_done, sizeof(symbol_done), 16, 0);
+  else if (symbolView)
+    display.drawPng(symbol_idle, sizeof(symbol_idle), 16, 0);
+  else if (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING")
     display.drawJpg(pet_working, sizeof(pet_working), 24, 0);
   else if (state == "INPUT TEST")
     display.drawJpg(pet_attention, sizeof(pet_attention), 24, 0);
   else if (state == "NAME TEST")
     display.drawJpg(pet_name, sizeof(pet_name), 24, 0);
-  else if (state == "TIMER DONE" || state == "REPLY TEST")
+  else if (state == "TIMER DONE" || state == "REPLY TEST" || state == "CODEX READY")
     display.drawJpg(pet_done, sizeof(pet_done), 24, 0);
   else
     display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
+  drawReplyBadge();
   drawFooter();
 }
 
@@ -141,6 +310,7 @@ void handleCommand(const String& line) {
       Serial.println("ERR could not join network");
     }
   } else if (line.startsWith("R ") && line.length() == 3 && line[2] >= '0' && line[2] <= '3') {
+    restartIdleTimer(millis());
     prefs.putUChar("rotation", line[2] - '0'); drawPet(); Serial.println("OK orientation saved");
   } else if (line.startsWith("K ") && line.length() == 34) {
     String key = line.substring(2);
@@ -151,6 +321,48 @@ void handleCommand(const String& line) {
     else Serial.println("ERR not connected");
   } else if (line == "M") {
     Serial.println("OK " + WiFi.macAddress());
+  } else if (line == "BR?") {
+    if (!brightnessReady) Serial.println("ERR backlight unavailable");
+    else Serial.println("OK " + String(actualBrightness));
+  } else if (line == "VIEW?") {
+    Serial.println(String("OK ") + (symbolView ? "symbol" : "character"));
+  } else if (line == "PULSE?") {
+    Serial.println(String("OK ") + (alertPulses && state != "OFFLINE" ? state : "STEADY") +
+                   " " + String(drivenBrightness));
+  } else if (line == "ALERTS?") {
+    Serial.println("OK " + String(pendingAlerts));
+  } else if (line == "REPLIES?") {
+    Serial.println("OK " + String(parkedReplies));
+  } else if (line == "SLEEP?") {
+    if (!brightnessReady) Serial.println("ERR backlight unavailable");
+    else Serial.println("OK " + String(idleSleepMinutes) + " " +
+                        String(isIdleSleeping(millis()) ? 1 : 0) + " " + String(drivenBrightness));
+  } else if (line == "STATE?") {
+    Serial.println("OK " + state);
+  } else if (line == "BRSTATE") {
+    if (!brightnessReady) Serial.println("ERR backlight unavailable");
+    else Serial.println("OK " + String(brightness) + " " + String(actualBrightness) + " " +
+                        String(manualOverride ? 1 : 0) + " " + (scheduledBrightness ? scheduledSlot : "manual"));
+  } else if (line.startsWith("BRI ")) {
+    String value = line.substring(4);
+    if (value == "RESET") value = "100";
+    if (!digitsOnly(value) || value.length() > 3 || value.toInt() > 100) {
+      Serial.println("ERR brightness must be 0 to 100"); return;
+    }
+    uint8_t requested = value.toInt();
+    // Persist an override before applying it so USB recovery survives a reboot.
+    if (scheduledBrightness && !manualOverride) {
+      if (!saveSchedule(true, scheduledSlot, scheduledLevel, true)) { Serial.println("ERR could not save override"); return; }
+      manualOverride = true;
+    }
+    restartIdleTimer(millis());
+    if (!setBrightness(requested)) { Serial.println("ERR backlight unavailable"); return; }
+    if (requested != brightness && !prefs.putUChar("brightness", requested)) {
+      setBrightness(brightness);
+      Serial.println("ERR could not save brightness"); return;
+    }
+    brightness = requested;
+    Serial.println("OK " + String(brightness));
   } else if (line == "D") {
     startNetworkTrial("dhcp");
   } else if (line.startsWith("A\t")) {
@@ -179,7 +391,14 @@ void setup() {
   Serial.begin(115200);
   Serial.setTimeout(100);
   prefs.begin("deskbuddy", false);
-  pinMode(20, OUTPUT); digitalWrite(20, HIGH);
+  pinMode(BACKLIGHT_PIN, OUTPUT); digitalWrite(BACKLIGHT_PIN, LOW);
+  brightness = prefs.getUChar("brightness", 100);
+  symbolView = prefs.getUChar("view", 0) == 1;
+  if (brightness > 100) brightness = 100;
+  loadSchedule();
+  brightnessReady = ledcAttach(BACKLIGHT_PIN, 5000, BACKLIGHT_PWM_BITS);
+  if (brightnessReady) brightnessReady = setBrightness(scheduledBrightness && !manualOverride ? scheduledLevel : brightness);
+  if (!brightnessReady) { pinMode(BACKLIGHT_PIN, OUTPUT); digitalWrite(BACKLIGHT_PIN, HIGH); }
   display.init();
   drawPet();
   WiFi.persistent(false);
@@ -204,36 +423,125 @@ void loop() {
     client = server.available();
     if (client) { incoming = ""; clientStarted = millis(); }
   }
-  while (client && client.available()) {
+  while (client && client.available() && millis() - clientStarted <= 2000) {
     char c = client.read();
     if (c == '\n') {
       int tab = incoming.indexOf('\t');
+      String key = prefs.getString("key", "");
+      bool paired = tab == 32 && key.length() == 32 && incoming.substring(0, tab) == key;
+      if (paired && incoming.substring(tab + 1) == "CAPS") {
+        client.println("OK V6"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS CODEX") {
+        client.println("OK CODEX"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS BADGE") {
+        client.println("OK V7"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS SLEEP") {
+        client.println("OK V8"); client.stop(); incoming = ""; break;
+      }
       int t2 = incoming.indexOf('\t', tab + 1), t3 = incoming.indexOf('\t', t2 + 1);
       int t4 = incoming.indexOf('\t', t3 + 1), t5 = incoming.indexOf('\t', t4 + 1);
-      String key = prefs.getString("key", "");
+      int t6 = incoming.indexOf('\t', t5 + 1), t7 = incoming.indexOf('\t', t6 + 1);
+      int t8 = incoming.indexOf('\t', t7 + 1);
       String next = incoming.substring(t2 + 1, t3), nextPhase = incoming.substring(t3 + 1, t4);
-      String secondsText = incoming.substring(t4 + 1, t5), fractionText = incoming.substring(t5 + 1);
+      String version = incoming.substring(tab + 1, t2);
+      String secondsText = incoming.substring(t4 + 1, t5);
+      bool sleepProtocol = version == "V8";
+      bool badgeProtocol = version == "V7" || sleepProtocol;
+      bool countProtocol = version == "V6" || badgeProtocol;
+      bool mayPulse = next == "NAME TEST" || next == "TIMER DONE";
+      int t9 = t8 < 0 ? -1 : incoming.indexOf('\t', t8 + 1);
+      int t10 = t9 < 0 ? -1 : incoming.indexOf('\t', t9 + 1);
+      int t11 = t10 < 0 ? -1 : incoming.indexOf('\t', t10 + 1);
+      int t12 = t11 < 0 ? -1 : incoming.indexOf('\t', t11 + 1);
+      String pulseFlag = countProtocol && t10 > t9 ? incoming.substring(t9 + 1, t10) : "";
+      String countText = countProtocol && t10 >= 0 ?
+        (badgeProtocol ? incoming.substring(t10 + 1, t11) : incoming.substring(t10 + 1)) : "0";
+      String replyText = badgeProtocol && t11 > t10 ?
+        (sleepProtocol ? incoming.substring(t11 + 1, t12) : incoming.substring(t11 + 1)) : "0";
+      String sleepText = sleepProtocol && t12 > t11 ? incoming.substring(t12 + 1) : "0";
+      bool validSleep = sleepProtocol ?
+        (t12 > t11 && digitsOnly(sleepText) && sleepText.length() <= 4 &&
+         sleepText.toInt() <= MAX_IDLE_SLEEP_MINUTES) : t12 < 0;
+      bool pulses = mayPulse && (version == "V5" || pulseFlag == "1");
+      bool withView = version == "V4" || pulses || countProtocol;
+      String fractionText = (version == "V3" || withView) && t6 > t5 ? incoming.substring(t5 + 1, t6) : incoming.substring(t5 + 1);
       bool allowed = next == "IDLE" || next == "WORKING TEST" || next == "TIMER RUNNING" ||
-                     next == "INPUT TEST" || next == "NAME TEST" || next == "TIMER DONE" || next == "REPLY TEST";
+                     next == "INPUT TEST" || next == "NAME TEST" || next == "TIMER DONE" || next == "REPLY TEST" ||
+                     next == "CODEX WORKING" || next == "CODEX READY" || next == "CODEX INTERRUPTED";
       bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
                         nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
-      if (tab == 32 && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
-          key.length() == 32 && incoming.substring(0, tab) == key &&
-          incoming.substring(tab + 1, t2) == "V2" && allowed && validPhase &&
+      bool validExtension = countProtocol ?
+        (t9 > t8 && t10 > t9 && (pulseFlag == "0" || (pulseFlag == "1" && mayPulse)) &&
+         digitsOnly(countText) && countText.length() <= 3 && countText.toInt() <= 100 &&
+         (badgeProtocol ? (t11 > t10 && digitsOnly(replyText) && replyText.length() <= 3 &&
+                           replyText.toInt() <= countText.toInt() && validSleep) : t11 < 0)) :
+        t9 < 0;
+      if (paired && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
+          (version == "V2" || (version == "V3" && t6 > t5 && t7 > t6 && t8 < 0) ||
+           (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) && allowed && validPhase &&
           digitsOnly(secondsText) && digitsOnly(fractionText) &&
           secondsText.toInt() <= 3599999 && fractionText.toInt() <= 1000) {
+        if (version == "V3" && !setScheduledBrightness(incoming.substring(t6 + 1, t7), incoming.substring(t7 + 1))) {
+          client.println("ERR"); client.stop(); incoming = ""; break;
+        }
+        bool viewChanged = false;
+        if (withView) {
+          String level = incoming.substring(t6 + 1, t7), slot = incoming.substring(t7 + 1, t8);
+          String view = countProtocol ? incoming.substring(t8 + 1, t9) : incoming.substring(t8 + 1);
+          if ((view != "character" && view != "symbol" && !((pulses || countProtocol) && view == "keep")) ||
+              !((level == "N" && slot == "none") || setScheduledBrightness(level, slot))) {
+            client.println("ERR"); client.stop(); incoming = ""; break;
+          }
+          bool nextView = view == "symbol";
+          viewChanged = view != "keep" && nextView != symbolView;
+          if (viewChanged) {
+            if (!prefs.putUChar("view", nextView ? 1 : 0)) { client.println("ERR"); client.stop(); incoming = ""; break; }
+            symbolView = nextView;
+          }
+        }
         lastMessage = millis();
         bool changed = state != next;
-        state = next; phase = nextPhase; seconds = secondsText.toInt(); fraction = fractionText.toInt();
-        if (changed) drawPet(); else drawFooter();
+        if (changed || alertPulses != pulses) pulseStarted = lastMessage;
+        unsigned long nextSeconds = secondsText.toInt();
+        int nextFraction = fractionText.toInt();
+        unsigned int nextPending = countText.toInt(), nextReplies = replyText.toInt();
+        uint16_t nextIdleMinutes = sleepText.toInt();
+        bool badgeChanged = parkedReplies != nextReplies;
+        if (changed || viewChanged || nextPhase != phase || nextSeconds != seconds ||
+            nextFraction != fraction || nextPending != pendingAlerts || badgeChanged ||
+            nextIdleMinutes != idleSleepMinutes) {
+          restartIdleTimer(lastMessage);
+        }
+        idleSleepMinutes = nextIdleMinutes;
+        alertPulses = pulses;
+        state = next; phase = nextPhase; seconds = nextSeconds; fraction = nextFraction;
+        pendingAlerts = nextPending;
+        parkedReplies = nextReplies;
+        if (changed || viewChanged || (badgeChanged && !parkedReplies)) {
+          drawPet();
+        } else {
+          if (badgeChanged) drawReplyBadge();
+          drawFooter();
+        }
         client.println("OK");
       } else client.println("ERR");
       client.stop(); incoming = ""; break;
     }
     if (c != '\r') incoming += c;
-    if (incoming.length() > 100) { client.stop(); incoming = ""; break; }
+    if (incoming.length() > 160) { client.stop(); incoming = ""; break; }
   }
   if (client && millis() - clientStarted > 2000) client.stop();
-  if (state != "OFFLINE" && millis() - lastMessage > 20000) { state = "OFFLINE"; drawPet(); }
+  if (state != "OFFLINE" && millis() - lastMessage > 20000) {
+    state = "OFFLINE";
+    alertPulses = false;
+    pendingAlerts = 0;
+    parkedReplies = 0;
+    restartIdleTimer(millis());
+    drawPet();
+  }
+  updateDisplayBrightness(millis());
   delay(10);
 }

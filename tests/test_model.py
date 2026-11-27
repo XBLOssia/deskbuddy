@@ -57,18 +57,55 @@ class ModelTests(unittest.TestCase):
         self.clock.now += 61
         self.model.tick()
         self.model.test_name()
-        self.assertEqual([a.kind for a in self.model.queue()], ["name", "input", "timer"])
+        self.assertEqual([a.kind for a in self.model.queue()], ["timer", "name", "input"])
+        self.model.acknowledge(self.model.queue()[0].key)
+        self.assertEqual(self.model.queue()[0].kind, "name")
         self.model.acknowledge("demo:name")
         self.assertEqual(self.model.queue()[0].kind, "input")
-        self.model.acknowledge(self.model.queue()[0].key)
-        self.assertEqual(self.model.queue()[0].kind, "timer")
         self.assertEqual(self.model.sessions["coding"].status, "approval")
+
+    def test_prism_pulses_are_opt_in_and_persist(self):
+        older_state = self.model.snapshot()
+        del older_state["prism_pulses"]
+        self.assertFalse(Model.restore(older_state).prism_pulses)
+        self.model.prism_pulses = True
+        self.assertTrue(Model.restore(self.model.snapshot()).prism_pulses)
+
+    def test_prism_idle_sleep_is_opt_in_and_preserves_timeout(self):
+        old_state = self.model.snapshot()
+        del old_state["prism_idle_sleep"], old_state["prism_idle_minutes"]
+        restored = Model.restore(old_state, self.clock)
+        self.assertFalse(restored.prism_idle_sleep)
+        self.assertEqual(restored.prism_idle_minutes, 5)
+        self.model.prism_idle_sleep = True
+        self.model.prism_idle_minutes = 12
+        restored = Model.restore(self.model.snapshot(), self.clock)
+        self.assertTrue(restored.prism_idle_sleep)
+        self.assertEqual(restored.prism_idle_minutes, 12)
+        for bad in (0, -1, True, "5", 1441):
+            with self.subTest(timeout=bad), self.assertRaises(ValueError):
+                Model.restore({**self.model.snapshot(), "prism_idle_minutes": bad}, self.clock)
 
     def test_dismissing_input_does_not_approve_or_mark_session_done(self):
         self.model.update_session("coding", "Coding", 1, "approval")
         self.model.acknowledge(self.model.queue()[0].key)
         self.assertEqual(self.model.counts(), (0, 1, 0))
         self.assertEqual(self.model.mood(), "attention")
+
+    def test_resolving_one_test_request_leaves_other_alerts_and_sessions_alone(self):
+        self.model.update_session("coding", "Coding", 1, "question")
+        self.model.update_session("writing", "Writing", 1, "approval")
+        self.model.codex_event("Stop", "live", "original")
+        self.model.acknowledge(self.model.queue()[0].key)
+        self.assertEqual(set(self.model.waiting_test_inputs()), {"coding", "writing"})
+        self.assertTrue(self.model.resolve_test_input("coding"))
+        self.assertEqual(self.model.sessions["coding"].status, "working")
+        self.assertEqual(self.model.sessions["coding"].turn, 1)
+        self.assertEqual([alert.kind for alert in self.model.queue()], ["input", "reply"])
+        self.assertFalse(self.model.resolve_test_input("codex:live"))
+        self.assertTrue(self.model.resolve_test_input("writing"))
+        self.assertEqual(self.model.counts(), (2, 0, 1))
+        self.assertFalse(self.model.resolve_test_input("coding"))
 
     def test_stale_turn_and_duplicate_ready_do_not_recreate_unread_notice(self):
         self.model.update_session("coding", "Coding", 2, "ready")
@@ -82,8 +119,31 @@ class ModelTests(unittest.TestCase):
         self.model.update_session("coding", "Coding", 1, "ready")
         self.model.update_session("writing", "Writing", 1, "approval")
         self.model.update_session("coding", "Coding", 2, "working")
-        self.assertEqual(self.model.counts(), (1, 1, 0))
+        self.assertEqual(self.model.counts(), (1, 1, 1))
         self.assertIn("Writing", self.model.queue()[0].detail)
+
+    def test_fresh_replies_break_through_then_restore_question_and_working(self):
+        self.model.update_session("coding", "Coding", 1, "working")
+        self.model.update_session("writing", "Writing", 1, "question")
+        self.model.notify("first", "reply", "First reply", "")
+        self.assertEqual(self.model.attention().foreground.key, "first")
+        self.clock.now += 6
+        self.model.notify("second", "reply", "Second reply", "")
+        self.assertEqual(self.model.attention().foreground.key, "second")
+        self.model.test_name()
+        self.assertEqual(self.model.attention().foreground.kind, "name")
+        self.model.acknowledge("demo:name")
+        self.assertEqual(self.model.attention().foreground.key, "second")
+        self.clock.now += 9
+        self.assertEqual([alert.key for alert in self.model.attention().parked_replies], ["first"])
+        self.clock.now += 6
+        self.assertEqual(self.model.attention().foreground.kind, "input")
+        self.assertEqual([alert.key for alert in self.model.attention().parked_replies], ["first", "second"])
+        self.model.update_session("writing", "Writing", 2, "working")
+        self.assertIsNone(self.model.attention().foreground)
+        self.assertEqual(self.model.mood(), "working")
+        self.model.acknowledge("second")
+        self.assertEqual([alert.key for alert in self.model.attention().parked_replies], ["first"])
 
     def test_repeated_name_alerts_coalesce_until_acknowledged(self):
         for _ in range(5):

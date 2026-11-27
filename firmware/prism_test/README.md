@@ -1,7 +1,7 @@
 # Prism hardware proof
 
-This experimental sketch displays bundled still images of Diogenes, joins a
-2.4 GHz Wi-Fi network, and shows desktop status and timer snapshots. It does
+This experimental sketch displays bundled Diogenes artwork or enlarged status
+motifs, joins a 2.4 GHz Wi-Fi network, and shows desktop status and timer snapshots. It does
 not yet mirror the selected pet, animate, or handle tap input. The phone hotspot
 and astronaut demo are not part of this firmware.
 
@@ -15,6 +15,19 @@ work and are readable at desk distance; the status colors are harder to tell
 apart from farther away. Longer-term Wi-Fi reliability remains untested. This
 is a proof, not a finished firmware release.
 
+The companion's **Character / Symbol** selector changes the preview and the
+prism view together. Symbol mode uses five hand-drawn square tiles based on
+the pot's state motifs. The same 52×52 pixel sprites are scaled without
+interpolation in the preview and on the prism. The 208×208 tiles leave room
+for the status and timer. The device retained a symbol selection across
+restart. The redrawn tiles still need a viewing-distance check.
+
+**Pulse prism on priority alerts** adds a repeated double pulse for the
+simulated name alert and a slower brightness cycle for timer completion.
+The option starts off. Pulses run while the alert is at the front of the
+queue. Acknowledging the alert reveals the next one. Pulses stay at or below
+the current manual or scheduled brightness, including 0%.
+
 ## Build and upload
 
 The local build used Arduino ESP32 3.3.7, LovyanGFX 1.2.19 and the
@@ -22,7 +35,9 @@ The local build used Arduino ESP32 3.3.7, LovyanGFX 1.2.19 and the
 header first with `python firmware/prism_test/make_pet.py` (requires Pillow), then compile and
 upload `firmware/prism_test` with a USB data cable. This replaces the board's
 existing firmware. The image header is generated from the bundled artwork and
-is not checked in.
+is not checked in. To regenerate the checked-in square sprites after changing
+their drawing, run `python firmware/prism_test/draw_symbols.py` before building
+the header.
 
 On this PC the project's isolated Arduino configuration is at
 `.local/arduino-cli.yaml`; it is separate from the IDE's own configuration.
@@ -43,6 +58,43 @@ rotation is saved on the prism and survives restart. The "Current upright
 position" option corresponds to the physical orientation tested here; other
 placements should be checked visually. Orientation is not yet integrated into
 the desktop app. USB is still needed for this setup utility.
+
+**Brightness…** reads and saves a manual level from 0–100% on the prism. The
+saved setting is applied at startup. At 0%, use **Restore 100%** in this USB
+setup window to bring it back; the display is not needed for recovery. The
+physical device accepted 30%, 0% and 100% commands, retained 0% across a
+restart, and accepted paired Wi-Fi commands while set to 0%. The user confirmed
+that an intermediate level and 0% worked on the original linear scale. The
+current gamma-2 curve spreads the adjustment more evenly to the eye; existing
+intermediate settings may appear dimmer. Its visual feel still needs review.
+The desktop companion also has an optional fixed-time brightness schedule;
+see below.
+
+## Brightness schedule
+
+In the desktop app, open **Brightness schedule…**, enable the schedule, and
+choose fixed local times or sunrise/sunset, an IANA time zone and two 0–100%
+levels. Sunrise/sunset also needs latitude and longitude in decimal degrees.
+The location is saved locally and solar times are calculated on the PC, not
+sent to the prism or looked up online. Brightness changes are observable on
+the unencrypted local link. For sunrise/sunset the PC needs Astral 3.2:
+`python -m pip install --target .local/solar-tools astral==3.2`.
+
+The companion must be running to apply transitions. The prism retains its last
+level while disconnected. A USB manual brightness change overrides the current
+period until the next transition or a schedule edit, including across a prism
+restart. Turning the schedule off restores the saved manual brightness. In a
+daylight-saving gap, a transition occurs at the first valid local minute; in a
+repeated hour, it occurs at the first occurrence.
+
+IANA time-zone data must be available to Python. On Windows, install the
+`tzdata` package in your Python environment, or for an isolated local install
+run `python -m pip install --target .local/timezone-tools tzdata`. If a sunrise
+or sunset cannot be computed, such as during a polar day or night, the app
+reports that it is holding the last brightness and periodically retries. The
+physical device accepted schedule commands and USB override tests. The user
+reports that the solar mode appears to work; an actual after-sundown transition
+and extended offline/sleep behavior still need verification.
 
 The setup window can also read the prism's Wi-Fi MAC address over USB and copy
 it to the clipboard. It does not upload or publish the address. The MAC
@@ -72,12 +124,40 @@ After setting up Wi-Fi, run `python firmware/prism_test/pair_prism.py <device-ip
 with the USB cable connected. This saves a random pairing key on the prism and
 in the ignored local file `.local/prism.json`. Start the desktop app afterward;
 it reports connection status and sends state and timer snapshots, with a
-heartbeat at least every five seconds. Restart the desktop app after updating
-the firmware and app together, since the timer uses the newer V2 protocol.
+heartbeat at least every five seconds. Restart the companion after flashing
+so it detects the firmware's capabilities. On count-capable firmware, the
+footer displays the total pending alerts when there is a notice to acknowledge.
+The count includes the current notice, groups repeats, and displays
+`99+ ALERTS` at 100 or more. Older companions and firmware still exchange
+status and timer updates.
+
 AI and name signals are simulations and carry `TEST` labels. If heartbeats
-stop, the prism changes its label to `OFFLINE` after 20 seconds and hides the
-last timer. Timer and artwork remain independent so attention can be shown
+stop, the prism changes its label to `OFFLINE` after 20 seconds and clears the
+timer and count. Timer and artwork remain independent so attention can be shown
 while the timer continues.
+
+Current firmware labels the local Codex pilot's activity as `CODEX WORKING`,
+`CODEX READY`, or `CODEX INTERRUPTED`. These use the existing status artwork
+and work alongside the timer and alert count.
+
+Finished replies move to a green square at the upper right after 15 seconds.
+The square shows a number for multiple unread finished replies. Acknowledge
+these from either companion window. Use USB `REPLIES?` to read the square's
+count during verification.
+
+The companion's **Prism sleep** setting turns the backlight off after the
+chosen number of idle minutes. An unchanged heartbeat keeps the link
+connected and leaves the idle timer running. A status change or a manual USB
+brightness change restarts the timer. On wake, the backlight uses the active
+manual or scheduled brightness. USB `SLEEP?` reports the configured delay,
+whether idle sleep is active, and the driven backlight level.
+
+The USB diagnostics `STATE?` and `ALERTS?` report the label drawn on the
+prism and its pending count. The paired board reported 2, 1, then 0 as stacked
+notices were acknowledged during
+a running countdown. A legacy snapshot and the offline timeout both cleared
+the count. Readability through the prism at the usual viewing distance still
+needs a visual check.
 
 The experimental TCP link uses a key, but does not encrypt traffic. Use it on
 a trusted local network; do not forward port 4210 to the internet. If the

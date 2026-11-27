@@ -7,7 +7,11 @@ from pathlib import Path
 import time
 
 
-PRIORITY = {"name": 0, "input": 1, "timer": 2, "reply": 3}
+PRIORITY = {"name": 0, "timer": 0, "input": 1, "reply": 2}
+REPLY_FOREGROUND_SECONDS = 15
+INPUT_STATUSES = {"approval", "question"}
+DEFAULT_IDLE_SLEEP_MINUTES = 5
+MAX_IDLE_SLEEP_MINUTES = 1440
 SESSION_LABELS = {
     "working": "Working",
     "approval": "Approval requested",
@@ -26,13 +30,22 @@ class Alert:
     created: float
     simulated: bool = False
     count: int = 1
+    session_id: str | None = None
+
+
+@dataclass
+class Attention:
+    pending: list[Alert]
+    foreground: Alert | None
+    parked_replies: list[Alert]
 
 
 @dataclass
 class Session:
     label: str
-    turn: int
+    turn: int | str
     status: str
+    simulated: bool = True
 
 
 @dataclass
@@ -58,23 +71,44 @@ class Model:
         self.timer = Timer()
         self.alerts: list[Alert] = []
         self.sessions: dict[str, Session] = {}
+        self.closed_codex_sessions: set[str] = set()
+        self.seen_codex_turns: set[tuple[str, str]] = set()
         self.reduced_motion = True
+        self.prism_pulses = False
+        self.prism_idle_sleep = False
+        self.prism_idle_minutes = DEFAULT_IDLE_SLEEP_MINUTES
 
-    def notify(self, key, kind, title, detail, simulated=False):
+    def notify(self, key, kind, title, detail, simulated=False, *, session_id=None):
         if kind not in PRIORITY:
             raise ValueError("Unknown alert kind")
         existing = next((a for a in self.alerts if a.key == key), None)
         if existing:
             existing.count += 1
             return
-        self.alerts.append(Alert(key, kind, title, detail, self.clock(), simulated))
+        self.alerts.append(Alert(key, kind, title, detail, self.clock(), simulated, session_id=session_id))
 
     def queue(self):
-        return sorted(self.alerts, key=lambda a: (PRIORITY[a.kind], a.created, a.key))
+        return sorted(self.alerts, key=lambda a: (PRIORITY[a.kind], a.created))
+
+    def attention(self, now=None):
+        now = self.clock() if now is None else now
+        pending = self.queue()
+        replies = [alert for alert in pending if alert.kind == "reply"]
+        cutoff = now - REPLY_FOREGROUND_SECONDS
+        parked = [alert for alert in replies if alert.created <= cutoff]
+        current = next((alert for alert in pending if alert.kind in ("name", "timer")), None)
+        if current is None:
+            # A fresh reply may briefly interrupt a blocking input request.
+            current = next((alert for alert in reversed(replies) if alert.created > cutoff), None)
+        if current is None:
+            current = next((alert for alert in pending if alert.kind == "input"), None)
+        return Attention(pending, current, parked)
 
     def acknowledge(self, key):
         # Dismissing an input notice never grants approval or changes its session.
+        count = len(self.alerts)
         self.alerts = [a for a in self.alerts if a.key != key]
+        return count != len(self.alerts)
 
     def test_name(self):
         self.notify("demo:name", "name", "Someone may be calling you",
@@ -88,47 +122,95 @@ class Model:
             return False
         self.sessions[session_id] = Session(label, turn, status)
         prefix = f"demo:session:{session_id}:"
-        self.alerts = [a for a in self.alerts if not a.key.startswith(prefix)]
-        if status in ("approval", "question", "ready"):
+        self.alerts = [a for a in self.alerts if a.kind == "reply" or not a.key.startswith(prefix)]
+        if status in INPUT_STATUSES or status == "ready":
             title = SESSION_LABELS[status]
             detail = f"{label} · simulated activity"
-            if status in ("approval", "question"):
-                detail += ". Dismissing this notice does not answer or approve anything."
+            if status in INPUT_STATUSES:
+                detail += " · resolve this request in Alert queue."
             self.notify(f"{prefix}{turn}:{status}", "reply" if status == "ready" else "input",
-                        title, detail, True)
+                        title, detail, True, session_id=session_id)
         return True
 
+    def waiting_test_inputs(self):
+        return {key: session for key, session in self.sessions.items()
+                if session.simulated and session.status in INPUT_STATUSES}
+
+    def resolve_test_input(self, session_id):
+        session = self.sessions.get(session_id)
+        if session is None or not session.simulated or session.status not in INPUT_STATUSES:
+            return False
+        return self.update_session(session_id, session.label, session.turn, "working")
+
     def clear_simulations(self):
-        self.sessions.clear()
+        self.sessions = {key: value for key, value in self.sessions.items() if not value.simulated}
         self.alerts = [a for a in self.alerts if not a.simulated]
+
+    def codex_event(self, event, session_id, turn):
+        key = f"codex:{session_id}"
+        if event == "ReplyRead":
+            return self.acknowledge(f"{key}:{turn}")
+        previous = self.sessions.get(key)
+        if event == "SessionEnd":
+            self.closed_codex_sessions.add(key)
+            return self.sessions.pop(key, None) is not None
+        if event == "UserPromptSubmit":
+            if (key, turn) in self.seen_codex_turns:
+                return False
+            self.closed_codex_sessions.discard(key)
+            status = "working"
+        elif (key in self.closed_codex_sessions or
+              (previous and (previous.turn != turn or previous.status != "working")) or
+              (previous is None and (key, turn) in self.seen_codex_turns)):
+            return False
+        else:
+            status = {"Stop": "ready", "Interrupt": "interrupted", "TurnEnded": None}[event]
+        self.seen_codex_turns.add((key, turn))
+        if status is None:
+            return self.sessions.pop(key, None) is not None
+        self.sessions[key] = Session("Codex", turn, status, simulated=False)
+        if status == "ready":
+            self.notify(f"{key}:{turn}", "reply", "Codex reply ready", "A Codex turn has ended.")
+        return True
+
+    def clear_codex_activity(self):
+        self.sessions = {key: value for key, value in self.sessions.items() if value.simulated}
+        self.alerts = [alert for alert in self.alerts if not alert.key.startswith("codex:")]
+        self.closed_codex_sessions.clear()
+        self.seen_codex_turns.clear()
 
     def counts(self):
         values = list(self.sessions.values())
         return (
             sum(s.status == "working" for s in values),
-            sum(s.status in ("approval", "question") for s in values),
+            sum(s.status in INPUT_STATUSES for s in values),
             sum(a.kind == "reply" for a in self.alerts),
         )
 
-    def mood(self):
-        queue = self.queue()
-        if queue:
-            return {"name": "name", "input": "attention", "timer": "done", "reply": "done"}[queue[0].kind]
+    def mood(self, attention=None):
+        current = (attention or self.attention()).foreground
+        if current:
+            return {"name": "name", "input": "attention", "timer": "done", "reply": "done"}[current.kind]
         working, waiting, _ = self.counts()
         if waiting:
             return "attention"
         return "working" if working or self.timer.running else "idle"
 
-    def status(self):
-        if self.queue():
-            return self.queue()[0].title
+    def status(self, attention=None):
+        current = (attention or self.attention()).foreground
+        if current:
+            return current.title
         working, waiting, _ = self.counts()
         if waiting:
             return "Demo session still needs input"
+        if any(s.status == "working" and not s.simulated for s in self.sessions.values()):
+            return "Codex is working"
         if working:
             return "Working · simulated AI activity"
         if self.timer.running:
             return "Your timer is running"
+        if any(s.status == "interrupted" and not s.simulated for s in self.sessions.values()):
+            return "Codex turn interrupted"
         return "Ready when you are"
 
     def configure_timer(self, label, minutes, mode):
@@ -170,10 +252,11 @@ class Model:
         return False
 
     def snapshot(self):
-        # AI simulations intentionally do not survive a restart as if still live.
+        # Only timer completions persist. Codex and demo activity start fresh.
         return {"version": 1, "timer": asdict(self.timer),
-                "alerts": [asdict(a) for a in self.alerts if not a.simulated],
-                "reduced_motion": self.reduced_motion}
+                "alerts": [asdict(a) for a in self.alerts if a.kind == "timer" and not a.simulated],
+                "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
+                "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes}
 
     @classmethod
     def restore(cls, data, clock=time.time):
@@ -214,6 +297,16 @@ class Model:
         if type(motion) is not bool:
             raise ValueError("Invalid motion preference")
         model.reduced_motion = motion
+        pulses = data.get("prism_pulses", False)
+        if type(pulses) is not bool:
+            raise ValueError("Invalid prism pulse preference")
+        model.prism_pulses = pulses
+        idle_sleep = data.get("prism_idle_sleep", False)
+        idle_minutes = data.get("prism_idle_minutes", DEFAULT_IDLE_SLEEP_MINUTES)
+        if (type(idle_sleep) is not bool or type(idle_minutes) is not int or
+                not 1 <= idle_minutes <= MAX_IDLE_SLEEP_MINUTES):
+            raise ValueError("Invalid prism idle sleep settings")
+        model.prism_idle_sleep, model.prism_idle_minutes = idle_sleep, idle_minutes
         model.tick()
         return model
 

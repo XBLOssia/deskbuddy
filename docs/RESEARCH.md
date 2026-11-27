@@ -1,6 +1,6 @@
 # Desk Buddy for ChatGPT: desktop prototype
 
-Research and desktop prototype checked on November 16, 2026. A native Windows interaction prototype now runs locally, with a working timer, simulated AI/name signals, persistent visual alerts and an always-on-top floating view. No microphone, live AI hook, startup service, or hardware connection has been enabled.
+The native Windows prototype runs locally with a timer, simulated AI and name signals, persistent visual alerts and an always-on-top floating view. The local Codex hook pilot and paired prism have independent setup.
 
 Run `python -m deskbuddy` from this folder, or double-click `Desk Buddy.pyw` on Windows with Python file associations. See [prototype instructions and verification](PROTOTYPE.md) for controls, restart behavior and known limits. No third-party packages are needed.
 
@@ -35,6 +35,13 @@ Initial labels should be **working**, **approval requested**, **reply ready**, *
 
 Questions awaiting an answer need a verified input-request/status signal. Do not infer them by searching the assistant's prose for question marks. Do not infer subscription usage limits from elapsed time or token counts.
 
+The local Codex pilot consumes command hooks and watches local Codex Desktop
+turn lifecycle records for a selected project or the Windows profile. It passes
+event type and opaque session and turn identifiers to the companion. The
+selected project is matched by its local folder and Git worktrees. Verify how
+repeated and continued turns affect the display in a trusted desktop session.
+[Codex hook events and scopes](https://learn.chatgpt.com/docs/hooks)
+
 ## Proposed Windows architecture
 
 ```text
@@ -57,7 +64,7 @@ The original [firmware protocol](https://github.com/joebentham/desk-buddy/blob/f
 1. **An expressive buddy with explicit labels.** Show AI activity and several-session counts. Color supports text and shape; it is never the only signal. A tap or hotkey can acknowledge a reply, with no automatic approval of AI actions.
 2. **One useful timer.** A draining bar, task label, remaining minutes, pause/resume and a count-up option. Support staying visible along a screen edge. Completion persists until acknowledged. Handle sleep/wake from stored deadlines instead of assuming a UI tick always runs on time.
 3. **Name alerts as a core feature.** Local recognition with a clear listening/paused/error indicator, a selected microphone, test control, and adjustable confidence/cooldown. Start with a steady labeled alert; make motion and sound optional. Tune names and decoys with examples from the actual room.
-4. **A small alert queue.** The current prototype orders name calls, AI input, timer completion, then replies. The planned high-priority tier includes possible name calls, timer completion and calendar events; decide how simultaneous events in that tier are ordered and make the order adjustable. Suppressing an interruption should defer it or leave a badge, not silently discard it.
+4. **A small alert queue.** Name alerts and timer completions share the highest-priority tier, in arrival order. A new reply can briefly cover a blocking input notice, then move to the unread badge. Calendar alerts are planned for the top tier.
 
 The name-alert source checks finalized recognition results through `AcceptWaveform` / `Result`; its audio block duration is not its complete detection latency. Measure misses, false alerts and response delay before treating room performance as established. Use plain tuning labels such as “Catch more” and “Fewer false alarms.”
 
@@ -78,13 +85,28 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 | --- | --- | --- |
 | Desktop interaction proof | Buddy, time bar and persistent alert queue driven by labeled synthetic events. | Simultaneous events, acknowledgement, keyboard access, multi-monitor layout and reduced motion. Clearly identify simulated inputs. |
 | Real AI adapter | One supported client delivers activity to the companion. | Working, approval flow, ready reply, interruption, concurrent sessions, disconnect and reconnect. Confirm what the chosen client actually emits. |
+| Single-thread watching | Add an opt-in watch for one selected Codex thread alongside the project and profile scopes. | Confirm a stable thread identifier, switching and clearing watches, concurrent threads, archived or resumed threads, and project moves. |
 | Real name detection | Opt-in microphone recognition produces the same alert events. | Real-room examples, decoys, detection delay, muted/disconnected microphone and sleep/wake. No performance claim from synthetic event tests. |
 | Timer reliability | Timers survive app restart and system sleep. | Pause/resume, overdue deadlines, restart recovery and clock changes. Decide explicitly how elapsed timers behave during sleep. |
 | Optional calendar integration | Later, start with read-only Google Calendar support for multiple user-selected calendars; consider Apple and Outlook calendars afterward. Calendar events can trigger the highest-priority alert treatment. | Verify consent and credential storage, multiple calendars, event changes and cancellations, time zones and daylight saving, offline/reconnect behavior, and overlapping high-priority events. |
 | Physical output | The chosen device mirrors verified state. | Device reconnect, stale connection indication, real viewing-distance legibility and tap behavior. Rich timer graphics require their own firmware proof. |
+| Distance-friendly appearance | Offer a selectable symbol-only view using the pot's recognizable status motifs and colors, alongside the character view, and connect the preview and physical-device choice. | Check each state at the user's usual viewing distances, retain legible text or shape cues, and verify selection, restart, and reconnect. |
+| Integrated setup and Windows app | Bring prism configuration and the companion preview together, and provide a Windows executable with persistent user settings. | Check installation/launch, existing settings migration, USB and Wi-Fi setup, assets, dependencies, and behavior when launched without a console. |
 | Network setup and diagnostics | After the basic Wi-Fi link, offer DHCP or a user-specified static IP with subnet, gateway and DNS, and a way to view/copy the device's Wi-Fi MAC address. | Verify static settings, reconnect and fallback/recovery from invalid settings, duplicate-address handling and changing networks. Avoid publishing actual network identifiers. |
-| Optional attention patterns | After steady physical alerts and brightness controls, offer user-configurable patterns that remain distinct beyond desk distance. Possible name calls, timer completion and calendar events belong in the highest-priority tier; the user suggested a rapid, persistent name-call pattern and gentle brightness breathing for a finished event. Provide steady/reduced-motion alternatives and a way to turn patterns off. | Test viewing distance, simultaneous high-priority events, persistent acknowledgement, revealing queued events afterward, quiet hours, brightness and accessibility. Preserve the timer and other alerts; do not rely on color or flashing alone. |
+| Optional attention patterns | The prism has opt-in double pulses for name alerts and slower breathing for timer completion. Steady is the default. Calendar alerts will join the top tier when an event source is available. | Check the patterns at viewing distance and with quiet hours and overlapping alerts. The timer, label, and artwork remain visible during a pulse. |
+| Stacked alert counts | The desktop, floating view, and current prism firmware show the total awaiting acknowledgement, including the current notice. The desktop shows a by-type breakdown when notices stack. | Keep repeated occurrences grouped under their notice. Verify priority changes, acknowledgement, and count accuracy after restart. Check that the prism count is readable at a distance alongside the current state. |
+| Reply priority and unread badge | Briefly foreground new replies below name calls and timer completion. Return to a blocking input notice or current activity after 15 seconds, with older unread replies in the green badge. | Verify overlaps, staggered expirations, individual acknowledgement, and prism readability. |
 | Time-aware brightness | After basic physical output works, add user-selected day and night brightness from 0–100%, with either fixed local times or sunrise/sunset and an IANA time zone such as America/Chicago. Sunrise/sunset also needs a user-selected location; a time zone alone does not locate the sun. | Verify daylight-saving changes, restart and reconnect, schedule transitions, missing time or location, polar day/night, and manual overrides. Confirm 0% turns the backlight fully off and that the user can still restore brightness. |
+| Searchable schedule time zones | The prototype filters the existing IANA list by city or region in both modes. Sunrise/sunset uses the selected city's coordinates by default, with custom coordinates available. | The Windows preview checks cover city and region searches, keyboard selection, automatic coordinates, and reopening a saved schedule. |
+
+The experimental fixed-time and sunrise/sunset schedules run from the desktop companion. The
+prism retains its last level offline and resynchronizes when the companion
+reconnects. A USB manual change overrides the current period through restarts;
+the next scheduled transition or an explicit schedule edit resumes scheduling.
+Windows installations need IANA time-zone data for names such as
+America/Chicago. Sunrise/sunset uses default or custom coordinates and Astral;
+the user reports that solar setup appears to work, with an actual after-sundown
+transition still pending. Extended sleep/wake testing also remains to be done.
 
 ## Reuse and attribution
 

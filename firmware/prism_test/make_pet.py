@@ -5,7 +5,9 @@ import sys
 
 repo = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repo / '.local' / 'image-tools'))
+sys.path.insert(0, str(repo))
 from PIL import Image
+from deskbuddy.symbols import ROLES, TILE_SIZE, sprite_path
 
 chunks = ['#pragma once\n#include <stdint.h>\n']
 for role in ('default', 'working', 'attention', 'done', 'name'):
@@ -22,4 +24,17 @@ for role in ('default', 'working', 'attention', 'done', 'name'):
     chunks.append(f'const uint8_t pet_{role}[] PROGMEM = {{\n' +
                   ',\n'.join(','.join(values[i:i+20]) for i in range(0, len(values), 20)) + '\n};\n')
     print(f'{role}: {len(data)} bytes')
+
+# Use the same pixels as the desktop preview, scaled up without interpolation.
+for role in ROLES:
+    with Image.open(sprite_path(role)) as source:
+        if source.size != (TILE_SIZE, TILE_SIZE):
+            raise ValueError(f'Unexpected symbol dimensions: {role}')
+        canvas = source.convert('RGB').resize((208, 208), Image.Resampling.NEAREST)
+    buffer = BytesIO()
+    canvas.save(buffer, format='PNG', optimize=True)
+    values = [f'0x{byte:02x}' for byte in buffer.getvalue()]
+    chunks.append(f'const uint8_t symbol_{role}[] PROGMEM = {{\n' +
+                  ',\n'.join(','.join(values[i:i+20]) for i in range(0, len(values), 20)) + '\n};\n')
+    print(f'symbol_{role}: {len(values)} bytes')
 (Path(__file__).resolve().parent / 'pet.h').write_text(''.join(chunks), encoding='utf-8')

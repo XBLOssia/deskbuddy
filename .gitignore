@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .local/
+/.codex/hooks.json
 .venv/
 venv/
 .env
@@ -31,3 +32,5 @@ assets/pets/diogenes/skins/*
 
 # Generated from the bundled pet artwork for the prism proof.
 /firmware/prism_test/pet.h
+/Desk Buddy.exe
+/Desk Buddy Preview.exe

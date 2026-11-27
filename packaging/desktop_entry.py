@@ -1,0 +1,209 @@
+"""PyInstaller entry point for the Windows desktop application."""
+import sys
+
+def verify_bundle():
+    # A read-only packaging check; it must not open the user's settings.
+    import serial
+    from astral import Observer
+    from zoneinfo import ZoneInfo, available_timezones
+    from deskbuddy.brightness_schedule import schedule_location
+    from deskbuddy.paths import asset_root
+    from deskbuddy.symbols import ROLES, sprite_path
+    from firmware.prism_test.setup_prism import open_prism_setup
+    assert serial.Serial and Observer and open_prism_setup
+    assert ZoneInfo('America/Chicago')
+    assert {'America/Chicago', 'America/New_York', 'Europe/Oslo'} <= available_timezones()
+    assert abs(schedule_location('America/Chicago').latitude - 41.85) < .001
+    assert schedule_location('Minneapolis').zone == 'America/Chicago'
+    assert (asset_root() / 'assets/pets/diogenes/appearance.json').is_file()
+    assert all(sprite_path(role).is_file() for role in ROLES)
+
+def verify_ui():
+    import tempfile
+    from pathlib import Path
+    import tkinter as tk
+    from tkinter import ttk
+    from types import SimpleNamespace
+    from deskbuddy.app import App
+    from deskbuddy.model import load_state
+    from deskbuddy.schedule_settings import read_schedule
+    with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory:
+        root = tk.Tk()
+        root.withdraw()
+        app = App(root, Path(directory) / 'state.json')
+        app.view_choice.set('Symbol')
+        app.choose_view()
+        assert app.buddy.symbol_view and app.buddy._symbol_images
+        app.name_alert()
+        app.name_alert()
+        app.simulate('approval')
+        app.open_compact()
+        assert app.alert_count.cget('text') == '2 pending alerts'
+        assert app.compact_badge.cget('text').startswith('2 pending alerts')
+        assert '×2' in app.compact_status.cget('text')
+        app.compact_ack.invoke()
+        assert app.alert_count.cget('text') == '1 pending alert'
+        assert app.compact_badge.cget('text').startswith('1 pending alert')
+        app.ack_button.invoke()
+        assert app.alert_count.cget('text') == '0 pending alerts'
+        assert app.compact_badge.cget('text').startswith('0 pending alerts')
+        app.clear_simulations()
+        now = [app.model.clock()]
+        app.model.clock = lambda: now[0]
+        app.simulate('question')
+        app.demo_session.set('Writing')
+        app.simulate('ready')
+        assert app.compact_status.cget('text') == 'Reply ready'
+        app.simulate('working')
+        app.simulate('ready')
+        app.simulate('working')
+        now[0] += 15
+        app.render()
+        assert app.compact_status.cget('text') == 'Answer requested'
+        for buddy in (app.buddy, app.compact_buddy):
+            badge = buddy.find_withtag('finished_replies')
+            assert len(badge) == 2 and buddy.itemcget(badge[-1], 'text') == '2'
+        x0, y0, x1, y1 = app.compact_buddy.bbox('finished_replies')
+        app.open_reply_badge(SimpleNamespace(widget=app.compact_buddy, x=(x0+x1)//2, y=(y0+y1)//2))
+        assert app.selected_queue_entry().in_badge
+        assert app.queue_list.size() == 3
+        app.queue_ack.invoke()
+        assert app.queue_list.size() == 2
+        assert app.model.attention().foreground.kind == 'input'
+        app.simulate('approval')
+        app.ack_button.invoke()
+        assert app.model.attention().foreground.session_id == 'Writing'
+        coding = next(i for i, entry in enumerate(app.queue_entries) if entry.test_session == 'Coding')
+        app.select_queue_entry(coding)
+        assert str(app.queue_ack.cget('state')) == 'disabled'
+        app.queue_resolve.invoke()
+        assert app.model.sessions['Coding'].status == 'working'
+        assert app.model.sessions['Writing'].status == 'approval'
+        app.compact_ack.invoke()
+        assert app.foreground_key is None
+        assert app.alert_title.cget('text') == 'Demo session still needs input'
+        writing = next(i for i, entry in enumerate(app.queue_entries) if entry.test_session == 'Writing')
+        app.select_queue_entry(writing)
+        app.queue_resolve.invoke()
+        assert len(app.model.attention().parked_replies) == 1
+        assert app.model.counts() == (2, 0, 1)
+        app.focus_badged_reply()
+        app.queue_ack.invoke()
+        assert app.queue_list.size() == 0
+        app.model.codex_event('Stop', 'first-thread', 'first-turn')
+        app.model.codex_event('Stop', 'second-thread', 'second-turn')
+        now[0] += 15
+        app.render()
+        assert app.alert_count.cget('text') == '2 pending alerts'
+        app.model.codex_event('ReplyRead', 'first-thread', 'first-turn')
+        app.render()
+        assert app.alert_count.cget('text') == '1 pending alert'
+        assert app.compact_badge.cget('text').startswith('1 pending alert')
+        assert app.queue_list.size() == 1 and app.queue_entries[0].notice_key == 'codex:second-thread:second-turn'
+        app.queue_window.destroy()
+        app.close_compact()
+        app.open_prism_sleep()
+        sleep_window = next(window for window in root.winfo_children()
+                            if isinstance(window, tk.Toplevel) and window.title() == 'Prism sleep')
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        widgets = list(descendants(sleep_window))
+        enabled = next(widget for widget in widgets if isinstance(widget, ttk.Checkbutton))
+        minutes = next(widget for widget in widgets if isinstance(widget, ttk.Entry))
+        save_sleep = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
+        assert minutes.get() == '5' and 'selected' not in enabled.state()
+        enabled.invoke()
+        minutes.delete(0, 'end')
+        minutes.insert(0, '0')
+        save_sleep.invoke()
+        assert sleep_window.winfo_exists() and not app.model.prism_idle_sleep
+        minutes.delete(0, 'end')
+        minutes.insert(0, '12')
+        save_sleep.invoke()
+        settings = load_state(app.state_path)
+        assert settings.prism_idle_sleep and settings.prism_idle_minutes == 12
+        app.open_prism_setup()
+        app.open_brightness_schedule()
+        root.update()
+        assert app.prism_setup and app.prism_setup.winfo_exists()
+        schedule_window = next(window for window in root.winfo_children()
+                               if isinstance(window, tk.Toplevel) and window.title() == 'Prism brightness schedule')
+        widgets = list(descendants(schedule_window))
+        mode, zone = [widget for widget in widgets if isinstance(widget, ttk.Combobox)]
+        enable_schedule, custom = [widget for widget in widgets if isinstance(widget, ttk.Checkbutton)]
+        save_schedule = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
+        assert zone.get() == 'UTC' and 'America/Chicago' in zone.cget('values')
+        zone.set('EUROPE')
+        assert len(zone.cget('values')) > 1
+        assert all(item.startswith('Europe/') for item in zone.cget('values'))
+        zone.set('new york')
+        assert zone.cget('values') == ('America/New_York',)
+        zone.focus_force()
+        root.update()
+        zone.event_generate('<Down>')
+        root.update()
+        popdown = zone.tk.call('ttk::combobox::PopdownWindow', str(zone))
+        assert zone.tk.call('winfo', 'ismapped', popdown)
+        zone.tk.call('event', 'generate', f'{popdown}.f.l', '<Return>')
+        root.update()
+        assert zone.get() == 'America/New_York'
+        enable_schedule.invoke()
+        save_schedule.invoke()
+        assert read_schedule(app.schedule_path)['zone'] == 'America/New_York'
+        mode.set('Sunrise / sunset')
+        latitude, longitude = [widget for widget in widgets if type(widget) is ttk.Entry][-2:]
+        assert latitude.instate(('readonly',)) and not custom.instate(('selected',))
+        assert abs(float(latitude.get()) - 40.714) < .01
+        zone.set('zulu point')
+        assert zone.cget('values') == ('UTC',)
+        zone.set('UTC')
+        assert float(latitude.get()) == float(longitude.get()) == 0
+        zone.set('chicago')
+        zone.focus_force()
+        root.update()
+        zone.event_generate('<Return>')
+        assert zone.get() == 'America/Chicago'
+        assert abs(float(latitude.get()) - 41.85) < .001
+        zone.set('minneapolis')
+        assert zone.cget('values') == ('Minneapolis',)
+        zone.event_generate('<Return>')
+        assert zone.get() == 'Minneapolis'
+        assert abs(float(latitude.get()) - 44.98) < .001
+        save_schedule.invoke()
+        saved = read_schedule(app.schedule_path)
+        assert saved['mode'] == 'solar' and saved['zone'] == 'America/Chicago'
+        assert saved['city'] == 'Minneapolis' and not saved['manual_coordinates']
+        assert abs(saved['longitude'] - (-93.2638361)) < .000001
+        custom.invoke()
+        assert not latitude.instate(('readonly',))
+        latitude.delete(0, 'end')
+        latitude.insert(0, '45.1')
+        custom.invoke()
+        assert abs(float(latitude.get()) - 44.98) < .001
+        custom.invoke()
+        assert latitude.get() == '45.1'
+        save_schedule.invoke()
+        saved = read_schedule(app.schedule_path)
+        assert saved['manual_coordinates'] and saved['latitude'] == 45.1
+        schedule_window.destroy()
+        app.open_brightness_schedule()
+        reopened = next(window for window in root.winfo_children()
+                        if isinstance(window, tk.Toplevel) and window.title() == 'Prism brightness schedule')
+        mode, zone = [widget for widget in descendants(reopened) if isinstance(widget, ttk.Combobox)]
+        assert mode.get() == 'Sunrise / sunset' and zone.get() == 'Minneapolis'
+        latitude, longitude = [widget for widget in descendants(reopened) if type(widget) is ttk.Entry][-2:]
+        assert latitude.get() == '45.1' and not latitude.instate(('readonly',))
+        app.close()
+
+if __name__ == '__main__':
+    if sys.argv[1:] == ['--verify-bundle']:
+        verify_bundle()
+    elif sys.argv[1:] == ['--verify-ui']:
+        verify_ui()
+    else:
+        from deskbuddy.app import main
+        main()

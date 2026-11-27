@@ -5,33 +5,47 @@ import math
 import re
 import socket
 import threading
-import time
 from pathlib import Path
 
-STATES = {"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "NAME TEST", "TIMER DONE", "REPLY TEST"}
+from .model import MAX_IDLE_SLEEP_MINUTES
 
-def display_state(model):
-    queue = model.queue()
-    if queue:
+CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
+STATES = {"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "NAME TEST", "TIMER DONE", "REPLY TEST"} | CODEX_STATES
+MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
+
+def display_state(model, attention=None):
+    current = (attention or model.attention()).foreground
+    if current:
+        if current.kind == "reply" and not current.simulated:
+            return "CODEX READY"
         return {"name": "NAME TEST", "input": "INPUT TEST", "reply": "REPLY TEST",
-                "timer": "TIMER DONE"}[queue[0].kind]
+                "timer": "TIMER DONE"}[current.kind]
     working, waiting, _ = model.counts()
     if waiting:
         return "INPUT TEST"
+    if any(s.status == "working" and not s.simulated for s in model.sessions.values()):
+        return "CODEX WORKING"
     if working:
         return "WORKING TEST"
+    if not model.timer.running and any(s.status == "interrupted" and not s.simulated for s in model.sessions.values()):
+        return "CODEX INTERRUPTED"
     return "TIMER RUNNING" if model.timer.running else "IDLE"
 
-def display_snapshot(model, started):
+def display_snapshot(model, started, attention=None, now=None):
+    now = model.clock() if now is None else now
+    attention = attention or model.attention(now)
+    state = display_state(model, attention)
+    pending = min(len(attention.pending), MAX_PENDING_ALERTS)
+    parked = min(len(attention.parked_replies), MAX_PENDING_ALERTS)
     timer = model.timer
     if not started:
-        return (display_state(model), 'N', 0, 0)
-    reading = timer.reading(model.clock())
+        return (state, 'N', 0, 0, pending, parked)
+    reading = timer.reading(now)
     seconds = min(3_599_999, max(0, math.ceil(reading)))
     # Match the displayed whole second and avoid sending five updates per second.
     fraction = max(0, min(1000, round(1000 * seconds / timer.duration)))
     phase = 'F' if timer.finished else ('R' if timer.running else 'P') + timer.mode[0].upper()
-    return (display_state(model), phase, seconds, fraction)
+    return (state, phase, seconds, fraction, pending, parked)
 
 def load_pairing(path):
     try:
@@ -46,7 +60,15 @@ def load_pairing(path):
 class PrismLink:
     def __init__(self, host, key):
         self.host, self.key = host, key
-        self.snapshot = ("IDLE", "N", 0, 0)
+        self.snapshot = ("IDLE", "N", 0, 0, 0, 0)
+        # None retains compatibility with firmware that only understands V2.
+        # A separate manual marker is sent after an explicit schedule disable.
+        self.schedule = None
+        self.display_mode = None
+        self.alert_pulses = False
+        self.idle_sleep_minutes = 0
+        self.idle_sleep_supported = None
+        self.lock = threading.Lock()
         self.status = "Connecting"
         self.stop_event = threading.Event()
         self.wake = threading.Event()
@@ -54,22 +76,151 @@ class PrismLink:
         self.thread.start()
 
     def set_snapshot(self, snapshot):
-        if snapshot[0] in STATES and snapshot != self.snapshot:
-            self.snapshot = snapshot
+        if snapshot[0] not in STATES:
+            return
+        snapshot = tuple(snapshot)
+        if len(snapshot) in (4, 5):
+            snapshot += (0,) * (6 - len(snapshot))
+        with self.lock:
+            changed = snapshot != self.snapshot
+            if changed:
+                self.snapshot = snapshot
+        if changed:
             self.wake.set()
 
+    def set_schedule(self, level, slot, *, force_clear=False):
+        """Queue scheduled output or explicitly restore manual brightness.
+
+        Calls are non-blocking; the worker retries the latest value, including
+        explicit disable, on each heartbeat and after reconnecting.
+        """
+        if level is None and slot is None:
+            with self.lock:
+                desired = ('M', 'manual') if force_clear or self.schedule is not None else None
+                changed = desired != self.schedule
+                self.schedule = desired
+        else:
+            if type(level) is not int or not 0 <= level <= 100:
+                raise ValueError('Scheduled brightness must be an integer from 0 to 100.')
+            if not isinstance(slot, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,32}', slot, flags=re.ASCII):
+                raise ValueError('Invalid brightness schedule slot.')
+            desired = (level, slot)
+            with self.lock:
+                changed = desired != self.schedule
+                self.schedule = desired
+        if changed:
+            self.wake.set()
+
+    def set_display_mode(self, mode):
+        """Select a prism view; unconfigured clients remain on V2/V3."""
+        if mode not in ('character', 'symbol'):
+            raise ValueError('Unknown prism display mode.')
+        with self.lock:
+            changed = self.display_mode != mode
+            self.display_mode = mode
+        if changed:
+            self.wake.set()
+
+    def set_alert_pulses(self, enabled):
+        with self.lock:
+            changed = self.alert_pulses != enabled
+            self.alert_pulses = enabled
+        if changed:
+            self.wake.set()
+
+    def set_idle_sleep(self, minutes):
+        if type(minutes) is not int or not 0 <= minutes <= MAX_IDLE_SLEEP_MINUTES:
+            raise ValueError("Invalid prism idle sleep timeout.")
+        with self.lock:
+            changed = self.idle_sleep_minutes != minutes
+            self.idle_sleep_minutes = minutes
+        if changed:
+            self.wake.set()
+
+    def exchange(self, message):
+        with socket.create_connection((self.host, 4210), timeout=2) as sock:
+            sock.settimeout(2)
+            sock.sendall(message.encode("ascii"))
+            # The prism closes each connection after one newline-terminated
+            # response. Read the complete line even if TCP splits it.
+            response = b""
+            while not response.endswith(b"\n") and len(response) < 16:
+                chunk = sock.recv(16 - len(response))
+                if not chunk:
+                    break
+                response += chunk
+            return response.strip()
+
     def run(self):
+        supports_count = None
+        supports_codex = None
+        supports_badge = None
+        supports_sleep = None
         while not self.stop_event.is_set():
             self.wake.clear()
             try:
-                with socket.create_connection((self.host, 4210), timeout=2) as sock:
-                    sock.settimeout(2)
-                    state, phase, seconds, fraction = self.snapshot
-                    sock.sendall(f"{self.key}\tV2\t{state}\t{phase}\t{seconds}\t{fraction}\n".encode("ascii"))
-                    if sock.recv(16).strip() != b"OK":
-                        raise OSError("prism rejected message")
+                if supports_count is None:
+                    caps = self.exchange(f"{self.key}\tCAPS\n")
+                    if caps not in (b"OK V6", b"ERR"):
+                        raise OSError("unexpected prism capability response")
+                    supports_count = caps == b"OK V6"
+                with self.lock:
+                    state, phase, seconds, fraction, pending, parked = self.snapshot
+                    schedule = self.schedule
+                    display_mode = self.display_mode
+                    pulses = self.alert_pulses and state in ('NAME TEST', 'TIMER DONE')
+                    idle_minutes = self.idle_sleep_minutes
+                if idle_minutes and supports_sleep is None:
+                    if supports_count:
+                        sleep_cap = self.exchange(f"{self.key}\tCAPS SLEEP\n")
+                        if sleep_cap not in (b"OK V8", b"ERR"):
+                            raise OSError("unexpected prism capability response")
+                        supports_sleep = sleep_cap == b"OK V8"
+                    else:
+                        supports_sleep = False
+                    self.idle_sleep_supported = supports_sleep
+                    if supports_sleep:
+                        supports_badge = True
+                if state in CODEX_STATES:
+                    if supports_count and supports_codex is None:
+                        labels = self.exchange(f"{self.key}\tCAPS CODEX\n")
+                        if labels not in (b"OK CODEX", b"ERR"):
+                            raise OSError("unexpected prism capability response")
+                        supports_codex = labels == b"OK CODEX"
+                    if not supports_codex:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                if parked and supports_count and supports_badge is None:
+                    badge_cap = self.exchange(f"{self.key}\tCAPS BADGE\n")
+                    if badge_cap not in (b"OK V7", b"ERR"):
+                        raise OSError("unexpected prism capability response")
+                    supports_badge = badge_cap == b"OK V7"
+                if supports_count or pulses or display_mode is not None:
+                    level, slot = schedule if schedule is not None else ('N', 'none')
+                    mode = display_mode or 'keep'
+                    version = 'V8' if supports_sleep else 'V7' if supports_badge else 'V6' if supports_count else 'V5' if pulses else 'V4'
+                    fields = f"{level}\t{slot}\t{mode}"
+                    if supports_count:
+                        fields += f"\t{int(pulses)}\t{pending}"
+                    if supports_badge:
+                        fields += f"\t{parked}"
+                    if supports_sleep:
+                        fields += f"\t{idle_minutes}"
+                elif schedule is None:
+                    version, fields = 'V2', ''
+                else:
+                    version, fields = 'V3', f"{schedule[0]}\t{schedule[1]}"
+                message = f"{self.key}\t{version}\t{state}\t{phase}\t{seconds}\t{fraction}"
+                if fields:
+                    message += f"\t{fields}"
+                if self.exchange(message + "\n") != b"OK":
+                    raise OSError("prism rejected message")
                 self.status = "Connected"
             except OSError:
+                supports_count = None
+                supports_codex = None
+                supports_badge = None
+                supports_sleep = None
+                self.idle_sleep_supported = None
                 self.status = "Disconnected; retrying"
             self.wake.wait(5)
 
