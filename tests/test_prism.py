@@ -254,6 +254,12 @@ class PrismTest(unittest.TestCase):
                     if sleep_cap == b'OK V8':
                         self.assertIn('\tV8\tIDLE\t', setting)
                         self.assertTrue(setting.endswith('\t0\tnight\tkeep\t0\t0\t0\t5\n'))
+                        link.set_snapshot(('IDLE', 'N', 0, 0, 2, 2))
+                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t2\t2\t0\n'))
+                        link.set_snapshot(('IDLE', 'N', 0, 0, 1, 1))
+                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t1\t1\t0\n'))
+                        link.set_snapshot(('IDLE', 'N', 0, 0, 0, 0))
+                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t0\t0\t5\n'))
                     else:
                         self.assertIn('\tV6\tIDLE\t', setting)
                         self.assertTrue(setting.endswith('\t0\tnight\tkeep\t0\t0\n'))

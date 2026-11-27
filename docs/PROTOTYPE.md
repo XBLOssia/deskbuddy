@@ -47,10 +47,15 @@ window is a regular interactive window.
 
 ### Local Codex pilot
 
-In **View → Codex activity…**, choose **Off**, **One project**, or **Windows
-profile**. One project matches the selected local folder and its Git worktrees.
-Profile mode receives activity from projects running Codex locally under that
-user profile.
+In **View → Codex activity…**, choose **One thread**, **One project**, **Windows
+profile**, or **Off**. In **One thread**, type a name and press **Down** to open
+the filtered list of recent local conversations. The picker uses saved Codex
+thread names when available. You can also paste a `codex://threads/…` link
+or a thread ID. The watch follows that ID across
+project moves and resumes when a local archived thread is restored. **Off**
+stops watching. One project matches the selected local folder and its Git
+worktrees. Profile mode receives activity from projects running Codex locally
+under that user profile.
 
 From the Desk Buddy source checkout, run the hook installer for the selected
 scope. Supply `--state-dir` if the companion uses a different data folder.
@@ -71,9 +76,12 @@ The hook sends activity types and opaque IDs over an authenticated loopback
 connection. Desk Buddy also follows local Codex Desktop lifecycle records in
 the selected scope, including installations where Desktop does not run the
 registered command hooks. The Desktop reader selects local conversations by
-project before opening their records and consumes new turn events while the
+scope before opening their records and consumes new turn events while the
 companion runs. It does not replay old replies. This uses the current Desktop
 record format and may need an update if Codex changes it.
+
+One-thread watching works with the Desktop reader. Existing Desk Buddy command
+hooks can also forward events for the selected thread ID.
 
 Prompts, replies, transcript paths and project paths stay out of forwarded
 event messages. Activity is held in memory while Desk Buddy runs. The pilot
@@ -82,8 +90,10 @@ observes turn lifecycle events and leaves permission and input handling to Codex
 When Codex marks a watched local Desktop reply read, Desk Buddy removes the
 matching finished notice and updates the green badge. For chats with turn
 receipts, Desk Buddy matches the published turn ID. For older local chats,
-it clears the replies it tracked while the Desktop thread was marked unread
-once that flag goes away. The Alert queue can also dismiss notices manually.
+it clears a thread's replies when the Desktop unread flag goes away. If an
+opening happened between checks, Desk Buddy briefly waits for an unread flag
+to appear in the current local profile before clearing that reply. The Alert
+queue can also dismiss notices manually.
 
 Windows hardware verification observed `CODEX WORKING` during a local Desktop
 turn and `CODEX READY` with one pending alert after the reply.
@@ -98,8 +108,8 @@ Saved files are validated before loading and replaced atomically when saving. If
 
 Open **View → Prism sleep…** to enable idle sleep and choose a delay from
 1 to 1,440 minutes. It starts off with a five-minute delay ready to use.
-When the prism stays idle, the backlight goes to 0%. A display status change
-restarts the delay and wakes it at the current manual or scheduled brightness.
+The delay starts when the prism is idle and the alert queue is empty. Pending
+notices keep the prism awake at its current manual or scheduled brightness.
 
 In **Brightness schedule…**, type a city or region in **Time zone or city** to
 filter the list. Press **Down** to open the matches and **Enter** to select one.

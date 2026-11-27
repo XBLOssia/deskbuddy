@@ -15,10 +15,21 @@ import threading
 import time
 
 
-SCOPES = ("off", "project", "profile")
+SCOPES = ("off", "thread", "project", "profile")
 HOOK_EVENTS = ("UserPromptSubmit", "Stop", "Interrupt", "SessionEnd")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 MAX_PACKET = 1024
+THREAD_LINK_PREFIX = "codex://threads/"
+
+
+def parse_thread_reference(text):
+    """Read a pasted thread link as a local ID, without opening the link."""
+    value = text.strip()
+    if value.casefold().startswith(THREAD_LINK_PREFIX):
+        value = value[len(THREAD_LINK_PREFIX):]
+    if not IDENTIFIER.fullmatch(value):
+        raise ValueError("Choose a local thread or paste a valid Codex thread link or ID.")
+    return value
 
 
 def resolved_path(value):
@@ -47,12 +58,16 @@ def write_json(path, data):
 class ActivityScope:
     mode: str = "off"
     project: str = ""
+    thread_id: str = ""
 
     def __post_init__(self):
         if self.mode not in SCOPES or not isinstance(self.project, str):
             raise ValueError("Invalid Codex activity scope.")
         if self.mode == "project" and not Path(self.project).is_absolute():
             raise ValueError("Choose an absolute project folder.")
+        if not isinstance(self.thread_id, str) or ((self.mode == "thread" or self.thread_id)
+                                                  and not IDENTIFIER.fullmatch(self.thread_id)):
+            raise ValueError("Choose a local thread or enter a valid thread ID.")
 
     @classmethod
     def read(cls, path):
@@ -62,10 +77,13 @@ class ActivityScope:
             return cls()
         if not isinstance(data, dict) or type(data.get("mode")) is not str:
             raise ValueError("Invalid Codex activity settings.")
-        return cls(data["mode"], data.get("project", ""))
+        return cls(data["mode"], data.get("project", ""), data.get("thread_id", ""))
 
     def write(self, path):
-        write_json(path, {"mode": self.mode, "project": self.project})
+        data = {"mode": self.mode, "project": self.project}
+        if self.thread_id:
+            data["thread_id"] = self.thread_id
+        write_json(path, data)
 
 
 def common_git_dir(path):
@@ -128,17 +146,26 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, server.token):
                 return
             event = activity_event(data)
-            if event is not None:
-                server.events.put_nowait(event)
+            if event is None or (server.thread_id and event[1] != server.thread_id):
+                return
+            if server.is_background_session and server.is_background_session(event[1]):
+                if event[0] == "UserPromptSubmit":
+                    return
+                # A start can arrive before the background thread is indexed.
+                # Clear that working state without queuing a worker's reply.
+                event = ("SessionEnd", event[1], None)
+            server.events.put_nowait(event)
         except (ValueError, OSError, Full, RecursionError):
             return
 
 
 class ActivityReceiver:
-    def __init__(self, endpoint, scope):
+    def __init__(self, endpoint, scope, *, is_background_session=None):
         self.endpoint = endpoint
         self.server = socketserver.TCPServer(("127.0.0.1", 0), _ActivityRequest)
         self.server.token = secrets.token_hex(32)
+        self.server.thread_id = scope.thread_id if scope.mode == "thread" else ""
+        self.server.is_background_session = is_background_session if scope.mode != "thread" else None
         self.server.events = Queue(maxsize=256)
         try:
             project = resolved_path(scope.project) if scope.mode == "project" else None
@@ -146,6 +173,7 @@ class ActivityReceiver:
             write_json(endpoint, {
                 "port": self.server.server_address[1], "token": self.server.token, "mode": scope.mode,
                 "project": str(project) if project else "", "git_common_dir": str(common) if common else "",
+                "thread_id": self.server.thread_id,
             })
         except (OSError, ValueError):
             self.server.server_close()
@@ -154,6 +182,8 @@ class ActivityReceiver:
         self.worker.start()
 
     def submit(self, event):
+        if self.server.thread_id and event[1] != self.server.thread_id:
+            return True
         try:
             self.server.events.put_nowait(event)
         except Full:

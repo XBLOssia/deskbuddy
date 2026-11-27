@@ -204,7 +204,8 @@ class PrismLink:
                     if supports_badge:
                         fields += f"\t{parked}"
                     if supports_sleep:
-                        fields += f"\t{idle_minutes}"
+                        # Older V8 firmware starts its timer even with an idle badge.
+                        fields += f"\t{0 if pending else idle_minutes}"
                 elif schedule is None:
                     version, fields = 'V2', ''
                 else:

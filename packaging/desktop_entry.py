@@ -24,7 +24,9 @@ def verify_ui():
     import tkinter as tk
     from tkinter import ttk
     from types import SimpleNamespace
+    from unittest.mock import patch
     from deskbuddy.app import App
+    from deskbuddy.codex_activity import ActivityScope
     from deskbuddy.model import load_state
     from deskbuddy.schedule_settings import read_schedule
     with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory:
@@ -110,6 +112,38 @@ def verify_ui():
             for child in widget.winfo_children():
                 yield child
                 yield from descendants(child)
+
+        with patch.dict('os.environ', {'CODEX_HOME': directory}), patch(
+                'deskbuddy.app.recent_desktop_threads',
+                return_value=[('first-thread', 'Renamed local conversation'), ('other-thread', 'Another conversation')]):
+            app.open_codex_activity()
+            activity_window = next(window for window in root.winfo_children()
+                                   if isinstance(window, tk.Toplevel) and window.title() == 'Codex activity')
+            widgets = list(descendants(activity_window))
+            scope_picker, thread_picker = [widget for widget in widgets if isinstance(widget, ttk.Combobox)]
+            save = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
+            assert thread_picker.instate(('disabled',))
+            scope_picker.set('One thread')
+            thread_picker.set('renamed')
+            assert thread_picker.cget('values') == ('Renamed local conversation',)
+            thread_picker.current(0)
+            save.invoke()
+            assert ActivityScope.read(app.activity_path).thread_id == 'first-thread'
+            assert app.activity_receiver is not None
+            app.activity_receiver.submit(('Stop', 'first-thread', 'one'))
+            app.activity_receiver.submit(('Stop', 'outside-thread', 'two'))
+            assert list(app.activity_receiver.drain()) == [('Stop', 'first-thread', 'one')]
+            thread_picker.set('codex://settings/another')
+            save.invoke()
+            assert ActivityScope.read(app.activity_path).thread_id == 'first-thread'
+            thread_picker.set('codex://threads/second-thread')
+            save.invoke()
+            assert ActivityScope.read(app.activity_path).thread_id == 'second-thread'
+            assert thread_picker.get() == 'second-thread'
+            scope_picker.set('Off')
+            save.invoke()
+            assert ActivityScope.read(app.activity_path).mode == 'off' and app.activity_receiver is None
+            activity_window.destroy()
 
         widgets = list(descendants(sleep_window))
         enabled = next(widget for widget in widgets if isinstance(widget, ttk.Checkbutton))

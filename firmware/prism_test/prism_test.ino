@@ -71,7 +71,7 @@ static_assert(!idleSleepDue(59999, 0, 1) && idleSleepDue(60000, 0, 1) &&
               "Invalid idle sleep timing");
 
 bool isIdleSleeping(uint32_t now) {
-  return state == "IDLE" && idleSleepMinutes &&
+  return state == "IDLE" && pendingAlerts == 0 && idleSleepMinutes &&
          (idleSleepLatched || idleSleepDue(now, idleSince, idleSleepMinutes));
 }
 

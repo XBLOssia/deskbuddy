@@ -148,6 +148,7 @@ class Model:
 
     def codex_event(self, event, session_id, turn):
         key = f"codex:{session_id}"
+        identity = key, turn
         if event == "ReplyRead":
             return self.acknowledge(f"{key}:{turn}")
         previous = self.sessions.get(key)
@@ -155,17 +156,23 @@ class Model:
             self.closed_codex_sessions.add(key)
             return self.sessions.pop(key, None) is not None
         if event == "UserPromptSubmit":
-            if (key, turn) in self.seen_codex_turns:
+            if identity in self.seen_codex_turns:
                 return False
             self.closed_codex_sessions.discard(key)
             status = "working"
-        elif (key in self.closed_codex_sessions or
-              (previous and (previous.turn != turn or previous.status != "working")) or
-              (previous is None and (key, turn) in self.seen_codex_turns)):
-            return False
         else:
+            if key in self.closed_codex_sessions:
+                return False
+            if previous and previous.status == "working":
+                if previous.turn != turn:
+                    # A late start for this finished turn must not replace
+                    # the turn that is already running.
+                    self.seen_codex_turns.add(identity)
+                    return False
+            elif identity in self.seen_codex_turns:
+                return False
             status = {"Stop": "ready", "Interrupt": "interrupted", "TurnEnded": None}[event]
-        self.seen_codex_turns.add((key, turn))
+        self.seen_codex_turns.add(identity)
         if status is None:
             return self.sessions.pop(key, None) is not None
         self.sessions[key] = Session("Codex", turn, status, simulated=False)

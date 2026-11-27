@@ -22,9 +22,11 @@ def forward(endpoint, scope, payload):
     if event is None:
         return
     target = json.loads(endpoint.read_text(encoding="utf-8"))
-    if target.get("mode") != scope:
-        return
-    if scope == "project" and not matches_project(payload.get("cwd"), target["project"], target["git_common_dir"]):
+    if target.get("mode") == "thread":
+        if event[1] != target.get("thread_id"):
+            return
+    elif target.get("mode") != scope or (
+            scope == "project" and not matches_project(payload.get("cwd"), target["project"], target["git_common_dir"])):
         return
     port, token = target["port"], target["token"]
     if type(port) is not int or not 1 <= port <= 65535 or not isinstance(token, str):

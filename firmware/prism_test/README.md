@@ -146,10 +146,11 @@ these from either companion window. Use USB `REPLIES?` to read the square's
 count during verification.
 
 The companion's **Prism sleep** setting turns the backlight off after the
-chosen number of idle minutes. An unchanged heartbeat keeps the link
-connected and leaves the idle timer running. A status change or a manual USB
-brightness change restarts the timer. On wake, the backlight uses the active
-manual or scheduled brightness. USB `SLEEP?` reports the configured delay,
+chosen number of idle minutes with an empty alert queue. An unchanged
+heartbeat keeps the link connected and leaves the idle timer running.
+Pending notices keep the prism awake. Clearing the last notice starts a full
+idle delay. On wake, the backlight uses the active manual or scheduled
+brightness. USB `SLEEP?` reports the delay currently sent to the prism,
 whether idle sleep is active, and the driven backlight level.
 
 The USB diagnostics `STATE?` and `ALERTS?` report the label drawn on the

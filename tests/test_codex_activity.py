@@ -4,20 +4,34 @@ import json
 from datetime import datetime, timezone
 import os
 from pathlib import Path
+from queue import Queue
 import shlex
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import MagicMock, patch
 
-from deskbuddy.codex_activity import ActivityScope, _ActivityRequest, activity_event, matches_project, write_json
-from deskbuddy.codex_desktop import DesktopActivity
+from deskbuddy.codex_activity import ActivityReceiver, ActivityScope, _ActivityRequest, activity_event, matches_project, parse_thread_reference, write_json
+from deskbuddy.codex_desktop import DesktopActivity, LEGACY_READ_SETTLE_SECONDS, recent_desktop_threads
 from deskbuddy.codex_hook import _hook_commands, configure_hooks, forward
 from deskbuddy.model import Model
 from deskbuddy.prism import display_snapshot
 
 
 class CodexActivityTest(unittest.TestCase):
+    def test_thread_reference_accepts_local_codex_links_and_rejects_other_routes(self):
+        expected = "chosen-thread"
+        for text in (expected, "codex://threads/chosen-thread", " CODEX://THREADS/chosen-thread\n"):
+            with self.subTest(text=text):
+                self.assertEqual(parse_thread_reference(text), expected)
+        for text in ("", "codex://threads/", "codex://settings/chosen-thread",
+                     "codex://threads/chosen-thread/other", "codex://threads/chosen-thread?view=1",
+                     "codex://threads/chosen-thread#part", "codex://threads/chosen%2Dthread",
+                     "https://example.com/threads/chosen-thread"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                parse_thread_reference(text)
+
     def test_hook_receiver_bounds_total_request_time(self):
         request = _ActivityRequest.__new__(_ActivityRequest)
         request.connection = MagicMock()
@@ -106,6 +120,88 @@ class CodexActivityTest(unittest.TestCase):
                 self.assertTrue(matches_project(str(root / "worktree"), project, str(root / ".git")))
             self.assertFalse(matches_project("project", project, ""))
             self.assertRaises(ValueError, ActivityScope, "project", "relative")
+            self.assertEqual(ActivityScope.read(path).thread_id, "")
+            scope = ActivityScope("thread", thread_id="selected-thread")
+            scope.write(path)
+            self.assertEqual(ActivityScope.read(path), scope)
+            with self.assertRaises(ValueError):
+                ActivityScope("thread")
+
+    def test_thread_picker_and_watch_follow_id_across_project_move_and_archive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sessions = root / "sessions"
+            sessions.mkdir()
+            start = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+            scope = ActivityScope("thread", thread_id="chosen")
+            watch = DesktopActivity(scope, codex_home=root, since=start)
+            path = sessions / "chosen.jsonl"
+            outside = sessions / "other.jsonl"
+            rows = [
+                ("chosen", "Same\nTitle", str(root / "project"), str(path), "Codex Desktop", "vscode", 0, 1),
+                ("other", "Same Title", str(root / "project"), str(outside), "Codex Desktop", "vscode", 0, 2),
+                ("archived", "Archived", "", "", "Codex Desktop", "vscode", 1, 3),
+                ("cli", "CLI", "", "", "codex_exec", "exec", 0, 4),
+            ]
+
+            def record(turn, timestamp):
+                return json.dumps({"timestamp": timestamp, "type": "event_msg",
+                                   "payload": {"type": "task_started", "turn_id": turn}}) + "\n"
+
+            path.write_text(record("old", "2026-01-01T11:59:00Z") + record("first", "2026-01-01T12:00:01Z"),
+                            encoding="utf-8")
+            outside.write_text(record("outside", "2026-01-01T12:00:01Z"), encoding="utf-8")
+            with closing(sqlite3.connect(root / "state_5.sqlite")) as db:
+                db.execute("""CREATE TABLE threads (
+                    id, title, cwd, rollout_path, originator, source, archived, updated_at)""")
+                db.executemany("INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+                db.commit()
+                self.assertEqual(recent_desktop_threads(root), [("other", "Same Title"), ("chosen", "Same Title")])
+                index = root / "session_index.jsonl"
+                records = [
+                    {"id": "chosen", "thread_name": "Earlier name"},
+                    {"id": "chosen", "thread_name": "Renamed conversation"},
+                    {"id": "chosen", "thread_name": "   "},
+                    {"id": "archived", "thread_name": "Hidden name"},
+                ]
+                index.write_text("\n".join(map(json.dumps, records)) + "\n{", encoding="utf-8")
+                self.assertEqual(recent_desktop_threads(root), [("other", "Same Title"), ("chosen", "Renamed conversation")])
+                self.assertEqual(list(watch.poll()), [("UserPromptSubmit", "chosen", "first")])
+                self.assertEqual(set(watch.cursors), {path})
+                db.execute("UPDATE threads SET archived=1 WHERE id='chosen'")
+                db.commit()
+                watch.next_discovery = 0
+                self.assertEqual(list(watch.poll()), [("SessionEnd", "chosen", None)])
+                self.assertEqual(recent_desktop_threads(root), [("other", "Same Title")])
+
+                db.execute("UPDATE threads SET archived=0, cwd=? WHERE id='chosen'", (str(root / "moved"),))
+                db.commit()
+                with path.open("a", encoding="utf-8") as output:
+                    output.write(record("resumed", "2026-01-01T12:00:02Z"))
+                watch.next_discovery = 0
+                self.assertEqual(list(watch.poll()), [("UserPromptSubmit", "chosen", "resumed")])
+                second = DesktopActivity(ActivityScope("thread", thread_id="other"), codex_home=root,
+                                         since=datetime(2026, 1, 1, 12, 0, 2, tzinfo=timezone.utc))
+                self.assertEqual(list(second.poll()), [])
+                self.assertEqual(set(second.cursors), {outside})
+
+    def test_thread_scope_filters_hooks_and_internal_events_by_exact_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            endpoint = Path(directory) / "endpoint.json"
+            scope = ActivityScope("thread", thread_id="thread-a")
+            receiver = ActivityReceiver(endpoint, scope)
+            try:
+                target = {"hook_event_name": "Stop", "session_id": "thread-a", "turn_id": "first"}
+                with patch("deskbuddy.codex_hook.socket.create_connection") as connect:
+                    forward(endpoint, "profile", {**target, "session_id": "thread-ab"})
+                    connect.assert_not_called()
+                    forward(endpoint, "project", target)
+                    connect.assert_called_once()
+                self.assertTrue(receiver.submit(("Stop", "thread-ab", "first")))
+                self.assertTrue(receiver.submit(("Stop", "thread-a", "first")))
+                self.assertEqual(list(receiver.drain()), [("Stop", "thread-a", "first")])
+            finally:
+                receiver.close()
 
     def test_desktop_receipts_clear_only_replies_covered_by_the_read_marker(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -180,6 +276,60 @@ class CodexActivityTest(unittest.TestCase):
                            (json.dumps("another profile"),))
                 save_unread([], [])
                 self.assertEqual(list(watcher.read_replies()), [])
+
+    def test_project_finished_badge_recovers_missed_unread_transition_without_clearing_other_threads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            watcher = DesktopActivity(ActivityScope("project", str(root)), codex_home=root)
+            watcher.database = root / "state_5.sqlite"
+            sessions = ("opened", "background", "with-receipt")
+            watcher.files = {root / (session + ".jsonl"): session for session in sessions}
+            watcher.completed_turns = {session: {"first": True} for session in sessions}
+            model_time = [0.0]
+            model = Model(clock=lambda: model_time[0])
+            for session in sessions:
+                self.assertTrue(model.codex_event("Stop", session, "first"))
+            model_time[0] = 16.0
+            bucket = ("owner", "local:host")
+            unread = set()
+
+            def update_read_state():
+                for event in watcher.read_replies():
+                    model.codex_event(*event)
+                return display_snapshot(model, False)[-1]
+
+            with closing(sqlite3.connect(watcher.database)) as db:
+                db.execute("CREATE TABLE thread_read_receipts (thread_id, first_unread_turn, last_published_turn)")
+                db.execute("INSERT INTO thread_read_receipts VALUES ('with-receipt', 'first', 'first')")
+                db.commit()
+                with patch.object(watcher, "desktop_unread_snapshot", return_value=("profile", {bucket: unread})), patch(
+                        "deskbuddy.codex_desktop.time.monotonic", return_value=100) as clock:
+                    self.assertEqual(update_read_state(), 3)
+                    unread.add("background")
+                    clock.return_value += 1
+                    self.assertEqual(update_read_state(), 3)
+                    clock.return_value = 100 + LEGACY_READ_SETTLE_SECONDS
+                    self.assertEqual(update_read_state(), 2)
+                    self.assertEqual({a.key for a in model.queue()},
+                                     {"codex:background:first", "codex:with-receipt:first"})
+
+                    watcher.completed_turns["background"]["newer"] = True
+                    self.assertTrue(model.codex_event("UserPromptSubmit", "background", "newer"))
+                    self.assertTrue(model.codex_event("Stop", "background", "newer"))
+                    model_time[0] += 16
+                    unread.remove("background")
+                    self.assertEqual(update_read_state(), 2)
+                    self.assertEqual({a.key for a in model.queue()},
+                                     {"codex:background:newer", "codex:with-receipt:first"})
+
+                    unread.add("background")
+                    clock.return_value += 1
+                    self.assertEqual(update_read_state(), 2)
+                    unread.remove("background")
+                    self.assertEqual(update_read_state(), 1)
+                    db.execute("UPDATE thread_read_receipts SET first_unread_turn=NULL")
+                    db.commit()
+                    self.assertEqual(update_read_state(), 0)
 
     def test_hooks_forward_only_authenticated_activity_fields(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -261,3 +411,57 @@ class CodexActivityTest(unittest.TestCase):
         self.assertTrue(model.codex_event("ReplyRead", "A", "1"))
         self.assertEqual(model.sessions["codex:A"].status, "working")
         self.assertEqual([notice.key for notice in model.queue()], ["demo:name", "codex:B:1"])
+
+    def test_late_hook_start_does_not_restore_working_after_a_finished_reply(self):
+        now = [100.0]
+        model = Model(clock=lambda: now[0])
+        self.assertTrue(model.codex_event("Stop", "A", "earlier"))
+        self.assertTrue(model.codex_event("Stop", "A", "finished"))
+        self.assertFalse(model.codex_event("UserPromptSubmit", "A", "finished"))
+        self.assertTrue(model.codex_event("Stop", "B", "finished"))
+        now[0] += 16
+        self.assertEqual(display_snapshot(model, False), ("IDLE", "N", 0, 0, 3, 3))
+        model.codex_event("UserPromptSubmit", "A", "running")
+        self.assertFalse(model.codex_event("Stop", "A", "older"))
+        self.assertFalse(model.codex_event("UserPromptSubmit", "A", "older"))
+        self.assertEqual(display_snapshot(model, False), ("CODEX WORKING", "N", 0, 0, 3, 3))
+
+    def test_project_hooks_ignore_known_background_worker_sessions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            scope = ActivityScope("project", str(root))
+            watch = DesktopActivity(scope, codex_home=root)
+            with closing(sqlite3.connect(root / "state_5.sqlite")) as db, db:
+                db.execute("CREATE TABLE threads (id, source)")
+                db.executemany("INSERT INTO threads VALUES (?, ?)", [
+                    ("worker", '{"subagent":{"thread_spawn":{}}}'),
+                    ("foreground", "vscode"),
+                ])
+            events = Queue()
+            server = SimpleNamespace(token="fixture", thread_id="", events=events,
+                                     is_background_session=watch.is_background_thread)
+
+            def hook(session, event):
+                request = _ActivityRequest.__new__(_ActivityRequest)
+                request.server = server
+                request.connection = MagicMock()
+                payload = {"hook_event_name": event, "turn_id": "turn", "session_id": session, "token": server.token}
+                request.connection.recv.return_value = (json.dumps(payload) + "\n").encode("ascii")
+                request.handle()
+
+            hook("worker", "UserPromptSubmit")
+            hook("foreground", "UserPromptSubmit")
+            self.assertEqual(events.get_nowait(), ("UserPromptSubmit", "foreground", "turn"))
+            self.assertTrue(events.empty())
+            self.assertFalse(watch.is_background_thread("not-indexed"))
+            hook("not-indexed", "UserPromptSubmit")
+            model = Model()
+            model.codex_event(*events.get_nowait())
+            self.assertEqual(model.counts()[0], 1)
+            with closing(sqlite3.connect(root / "state_5.sqlite")) as db, db:
+                db.execute("INSERT INTO threads VALUES (?, ?)", ("not-indexed", '{"subagent":{"other":"worker"}}'))
+            hook("not-indexed", "Stop")
+            terminal = events.get_nowait()
+            self.assertEqual(terminal, ("SessionEnd", "not-indexed", None))
+            model.codex_event(*terminal)
+            self.assertEqual(model.counts(), (0, 0, 0))

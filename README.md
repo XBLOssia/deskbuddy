@@ -35,7 +35,7 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - Optional prism brightness pulses distinguish a name alert from timer completion.
 - Optional **Prism sleep** turns the backlight off after an idle period. The default delay is five minutes.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
-- **View → Codex activity…** selects a project or Windows profile for the local
+- **View → Codex activity…** selects one thread, a project, or a Windows profile for the local
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
 - A movable, always-on-top floating view; open it with **Ctrl+M**.
 - Keyboard controls: **F1** name test, **F2** working, **F3** approval, **F4** ready reply, **F5** dismiss the current notice from either companion window.
@@ -65,7 +65,7 @@ desktop can schedule brightness at fixed times or
 sunrise/sunset; the latter requires optional astronomy and time-zone data.
 See [prism setup and limitations](firmware/prism_test/README.md).
 
-ChatGPT conversations and single-thread watching are separate roadmap items.
+ChatGPT conversations are a separate roadmap item.
 Read the [prototype guide](docs/PROTOTYPE.md)
 for behavior and limits, and [research and implementation direction](docs/RESEARCH.md)
 for the upstream references and integration questions.

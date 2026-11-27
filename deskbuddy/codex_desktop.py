@@ -15,11 +15,72 @@ from .codex_activity import IDENTIFIER, common_git_dir, matches_project, resolve
 
 
 DESKTOP_ORIGINS = ("Codex Desktop", "codex_work_desktop")
+LOCAL_THREADS = "source = 'vscode' AND originator IN (?, ?) AND archived = 0"
 MAX_LINE = 2_000_000
 INITIAL_TAIL = 1_000_000
 RECORD_TYPES = (b'"task_started"', b'"task_complete"', b'"turn_aborted"')
 DESKTOP_UNREAD_KEY = "electron-thread-read-state-v1"
 DESKTOP_OWNER_KEY = "electron-renderer-content-owner"
+LEGACY_READ_SETTLE_SECONDS = 3.0
+
+
+def _codex_home(location=None):
+    return resolved_path(location or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+
+
+def _state_database(home):
+    candidates = []
+    for path in home.glob("state_*.sqlite"):
+        version = re.fullmatch(r"state_(\d+)\.sqlite", path.name)
+        if version and path.is_file():
+            candidates.append((int(version[1]), path))
+    return max(candidates)[1] if candidates else None
+
+
+def _indexed_thread_names(home, thread_ids):
+    names = {}
+    if not thread_ids:
+        return names
+    try:
+        with (home / "session_index.jsonl").open("rb") as stream:
+            for raw in stream:
+                if len(raw) > MAX_LINE:
+                    continue
+                try:
+                    entry = json.loads(raw)
+                except (ValueError, RecursionError):
+                    continue
+                if not isinstance(entry, dict):
+                    continue
+                thread_id, name = entry.get("id"), entry.get("thread_name")
+                if isinstance(thread_id, str) and thread_id in thread_ids and isinstance(name, str) and name.strip():
+                    names[thread_id] = name
+    except OSError:
+        pass
+    return names
+
+
+def recent_desktop_threads(codex_home=None):
+    """Return local picker labels and opaque IDs without opening rollouts."""
+    try:
+        home = _codex_home(codex_home)
+        database = _state_database(home)
+        if database is None:
+            return []
+        with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+            rows = db.execute(
+                f"""SELECT id, title FROM threads WHERE {LOCAL_THREADS}
+                    ORDER BY updated_at DESC, id LIMIT 100""", DESKTOP_ORIGINS,
+            ).fetchall()
+    except (OSError, sqlite3.Error, ValueError):
+        return []
+    rows = [(thread_id, title if isinstance(title, str) else "") for thread_id, title in rows
+            if isinstance(thread_id, str) and IDENTIFIER.fullmatch(thread_id)]
+    names = _indexed_thread_names(home, {thread_id for thread_id, _ in rows})
+    return [
+        (thread_id, " ".join(names.get(thread_id, title).split())[:56] or "Untitled conversation")
+        for thread_id, title in rows
+    ]
 
 
 def desktop_event(raw, session, since):
@@ -58,12 +119,19 @@ class _Cursor:
     discard: bool = False
 
 
+@dataclass(frozen=True)
+class _LegacyReadSample:
+    profile: str
+    bucket: tuple[str, str]
+    first_read_at: float | None
+
+
 class DesktopActivity:
     """Tail local Desktop metadata for the selected scope with no replay."""
 
     def __init__(self, scope, *, codex_home=None, since=None):
         self.scope = scope
-        self.home = resolved_path(codex_home or os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+        self.home = _codex_home(codex_home)
         self.since = since or datetime.now(timezone.utc)
         self.project = resolved_path(scope.project) if scope.mode == "project" else None
         self.common_dir = None
@@ -74,7 +142,7 @@ class DesktopActivity:
         self.next_discovery = 0.0
         self.files = {}
         self.completed_turns = {}
-        self.observed_unread = {}
+        self.legacy_reads: dict[str, dict[str, _LegacyReadSample]] = {}
 
     def selected(self, cwd):
         if self.scope.mode == "profile":
@@ -87,30 +155,45 @@ class DesktopActivity:
             self.matched_paths[cwd] = matches_project(cwd, self.project, self.common_dir)
         return self.matched_paths[cwd]
 
+    def is_background_thread(self, session):
+        # Hooks may also fire for internal workers that the Desktop watcher
+        # deliberately leaves out of project and profile activity.
+        try:
+            database = self.database or _state_database(self.home)
+            if database is None:
+                return False
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
+                row = db.execute("SELECT source FROM threads WHERE id = ?", (session,)).fetchone()
+            if row and isinstance(row[0], str) and row[0].startswith("{"):
+                source = json.loads(row[0])
+                return isinstance(source, dict) and "subagent" in source
+        except (OSError, sqlite3.Error, ValueError):
+            pass
+        return False
+
     def discover(self):
         if self.database is None or not self.database.is_file():
-            candidates = []
-            for path in self.home.glob("state_*.sqlite"):
-                version = re.fullmatch(r"state_(\d+)\.sqlite", path.name)
-                if version:
-                    candidates.append((int(version[1]), path))
-            self.database = max(candidates)[1] if candidates else None
+            self.database = _state_database(self.home)
         if self.database is None:
             return {}
         with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
-            rows = db.execute(
-                """SELECT id, cwd, rollout_path FROM threads
-                   WHERE source = 'vscode' AND originator IN (?, ?) AND archived = 0
-                     AND updated_at >= ?
-                   ORDER BY updated_at DESC LIMIT 256""",
-                (*DESKTOP_ORIGINS, int(self.since.timestamp()) - 3600),
-            ).fetchall()
+            if self.scope.mode == "thread":
+                rows = db.execute(
+                    f"SELECT id, cwd, rollout_path FROM threads WHERE {LOCAL_THREADS} AND id = ?",
+                    (*DESKTOP_ORIGINS, self.scope.thread_id),
+                ).fetchall()
+            else:
+                rows = db.execute(
+                    f"""SELECT id, cwd, rollout_path FROM threads WHERE {LOCAL_THREADS} AND updated_at >= ?
+                        ORDER BY updated_at DESC LIMIT 256""",
+                    (*DESKTOP_ORIGINS, int(self.since.timestamp()) - 3600),
+                ).fetchall()
         sessions = resolved_path(self.home / "sessions")
         files = {}
         for session, cwd, filename in rows:
             if not isinstance(session, str) or not IDENTIFIER.fullmatch(session) or not isinstance(filename, str):
                 continue
-            if not self.selected(cwd):
+            if self.scope.mode != "thread" and not self.selected(cwd):
                 continue
             path = resolved_path(filename)
             if path.is_relative_to(sessions) and path.suffix == ".jsonl":
@@ -168,40 +251,58 @@ class DesktopActivity:
         return profile, buckets
 
     def read_legacy_replies(self, sessions):
-        self.observed_unread = {session: observation for session, observation in self.observed_unread.items()
-                                if session in sessions}
+        self.legacy_reads = {session: samples for session, samples in self.legacy_reads.items()
+                             if session in sessions}
         if not sessions:
             return
         profile, buckets = self.desktop_unread_snapshot()
+        if not profile or not buckets:
+            return
+        single_bucket = next(iter(buckets)) if len(buckets) == 1 else None
+        now = time.monotonic()
         for session in sessions:
-            previous = self.observed_unread.pop(session, None)
+            samples = self.legacy_reads.setdefault(session, {})
             turns = self.completed_turns[session]
             unread_in = [bucket for bucket, unread in buckets.items() if session in unread]
-            if len(unread_in) == 1:
-                self.observed_unread[session] = profile, unread_in[0], tuple(
-                    turn for turn, has_reply in turns.items() if has_reply)
-            elif not unread_in and previous:
-                observed_profile, bucket, observed_turns = previous
-                if observed_profile == profile and bucket in buckets:
-                    # The desktop flag covers a thread. Keep any reply recorded
-                    # after the last sample where that thread was still unread.
-                    for turn in observed_turns:
-                        if turns.get(turn):
-                            yield "ReplyRead", session, turn
-                            del turns[turn]
+            for turn, has_reply in list(turns.items()):
+                if not has_reply:
+                    continue
+                previous = samples.get(turn)
+                if previous and (previous.profile != profile or previous.bucket not in buckets):
+                    continue
+                if unread_in:
+                    if len(unread_in) == 1:
+                        samples[turn] = _LegacyReadSample(profile, unread_in[0], None)
+                    continue
+                if previous is None and single_bucket is not None:
+                    # Opening a thread can clear its flag between polls. Give
+                    # newly recorded replies time for an unread flag to appear.
+                    samples[turn] = _LegacyReadSample(profile, single_bucket, now)
+                    continue
+                if previous is None or (previous.first_read_at is not None and
+                        (single_bucket is None or now - previous.first_read_at < LEGACY_READ_SETTLE_SECONDS)):
+                    continue
+                yield "ReplyRead", session, turn
+                del turns[turn]
+                del samples[turn]
 
     def read_replies(self):
         sessions = [session for session in set(self.files.values())
                     if any(self.completed_turns.get(session, {}).values())]
         if not sessions or self.database is None:
-            self.observed_unread.clear()
+            self.legacy_reads.clear()
             return
         placeholders = ",".join("?" for _ in sessions)
-        with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
-            receipts = db.execute(
-                f"""SELECT thread_id, first_unread_turn, last_published_turn FROM thread_read_receipts
-                    WHERE thread_id IN ({placeholders})""", sessions,
-            ).fetchall()
+        try:
+            with closing(sqlite3.connect(self.database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
+                receipts = db.execute(
+                    f"""SELECT thread_id, first_unread_turn, last_published_turn FROM thread_read_receipts
+                        WHERE thread_id IN ({placeholders})""", sessions,
+                ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if str(exc) != "no such table: thread_read_receipts":
+                raise
+            receipts = []
         for session, first_unread, last_published in receipts:
             turns = self.completed_turns[session]
             # A null first-unread value can predate a newly recorded reply.
@@ -225,8 +326,14 @@ class DesktopActivity:
         if now >= self.next_discovery:
             self.next_discovery = now + 1
             try:
+                previously_visible = bool(self.files)
                 self.files = self.discover()
-                self.status = "Watching local Desktop activity" if self.database else "Local Desktop activity unavailable"
+                if self.scope.mode == "thread" and not self.files:
+                    self.status = "Waiting for the selected local thread"
+                    if previously_visible:
+                        yield "SessionEnd", self.scope.thread_id, None
+                else:
+                    self.status = "Watching local Desktop activity" if self.database else "Local Desktop activity unavailable"
             except (sqlite3.Error, OSError, ValueError):
                 self.status = "Local Desktop activity unavailable"
         for path, session in self.files.items():

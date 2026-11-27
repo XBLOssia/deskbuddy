@@ -18,8 +18,8 @@ from zoneinfo import ZoneInfo
 
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, save_state
-from .codex_activity import ActivityReceiver, ActivityScope
-from .codex_desktop import DesktopActivity
+from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
+from .codex_desktop import DesktopActivity, recent_desktop_threads
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
@@ -531,15 +531,20 @@ class App:
         if self.activity_scope.mode == "off":
             return
         try:
-            self.activity_receiver = ActivityReceiver(self.activity_endpoint, self.activity_scope)
+            watcher = DesktopActivity(self.activity_scope)
+        except (OSError, ValueError):
+            watcher = None
+        try:
+            self.activity_receiver = ActivityReceiver(
+                self.activity_endpoint, self.activity_scope,
+                is_background_session=watcher.is_background_thread if watcher else None,
+            )
         except (OSError, ValueError):
             self.activity_error = "Could not start the local receiver."
             return
-        try:
-            self.desktop_activity = DesktopActivity(self.activity_scope)
-            self.desktop_activity.start(self.activity_receiver.submit)
-        except (OSError, ValueError):
-            self.desktop_activity = None
+        self.desktop_activity = watcher
+        if watcher:
+            watcher.start(self.activity_receiver.submit)
 
     def stop_activity_receiver(self):
         if self.desktop_activity:
@@ -554,8 +559,10 @@ class App:
             return f"Codex activity unavailable. {self.activity_error}"
         if not self.activity_receiver:
             return "Codex activity off · test signals only"
-        scope = "Selected project" if self.activity_scope.mode == "project" else "Windows profile"
-        if self.activity_seen:
+        scope = {"thread": "Selected thread", "project": "Selected project", "profile": "Windows profile"}[self.activity_scope.mode]
+        if self.activity_scope.mode == "thread" and self.desktop_activity:
+            detail = self.desktop_activity.status
+        elif self.activity_seen:
             detail = "Receiving events"
         elif self.desktop_activity:
             detail = self.desktop_activity.status
@@ -569,9 +576,10 @@ class App:
         page = ScrollPane(window)
         content = ttk.Frame(page.canvas, padding=16)
         page.set_content(content)
-        names = {"off": "Off", "project": "One project", "profile": "Windows profile"}
+        names = {"off": "Off", "thread": "One thread", "project": "One project", "profile": "Windows profile"}
         mode = tk.StringVar(value=names[self.activity_scope.mode])
         project = tk.StringVar(value=self.activity_scope.project)
+        thread = tk.StringVar(value=self.activity_scope.thread_id)
         detail = tk.StringVar(value=self.activity_status())
         ttk.Label(content, text="Watch local Codex activity").grid(row=0, column=0, sticky="w")
         ttk.Combobox(content, state="readonly", textvariable=mode, values=tuple(names.values())
@@ -588,22 +596,61 @@ class App:
         browse_button = ttk.Button(content, text="Browse…", command=browse)
         browse_button.grid(row=1, column=2, padx=(8, 0))
 
+        thread_choices = {}
+        ttk.Label(content, text="Local thread").grid(row=2, column=0, sticky="w", pady=8)
+        picker = ttk.Combobox(content, textvariable=thread, width=36)
+        picker.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0))
+        hint = ttk.Label(content, text="Filter by name, or paste a Codex thread link or ID.", foreground=MUTED)
+        hint.grid(row=3, column=1, columnspan=2, sticky="w", padx=(8, 0))
+
+        def filter_threads(*_):
+            choice = thread.get().strip()
+            query = "" if choice in thread_choices else choice.casefold()
+            picker.configure(values=tuple(label for label in thread_choices if query in label.casefold()))
+
+        def load_threads():
+            choice = thread_choices.get(thread.get(), thread.get())
+            thread_choices.clear()
+            entries = recent_desktop_threads()
+            title_counts = Counter(title for _, title in entries)
+            for thread_id, title in entries:
+                label = title if title_counts[title] == 1 else f"{title} · {thread_id[-8:]}"
+                if label in thread_choices:
+                    label = f"{label} ({thread_id})"
+                thread_choices[label] = thread_id
+            thread.set(next((label for label, thread_id in thread_choices.items() if thread_id == choice), choice))
+
+        thread.trace_add("write", filter_threads)
+        picker.configure(postcommand=load_threads)
+
         def update_fields(*args):
             state = "normal" if mode.get() == names["project"] else "disabled"
             entry.configure(state=state)
             browse_button.configure(state=state)
+            follow_thread = mode.get() == names["thread"]
+            picker.configure(state="normal" if follow_thread else "disabled")
+            if follow_thread:
+                load_threads()
+                hint.grid()
+            else:
+                hint.grid_remove()
 
         mode.trace_add("write", update_fields)
         update_fields()
         ttk.Label(content, textvariable=detail, wraplength=430, justify="left").grid(
-            row=2, column=0, columnspan=3, sticky="w", pady=(8, 0))
+            row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
 
         def save():
             if not self.activity_storage_ok:
                 detail.set("Move the unreadable activity settings file aside before saving.")
                 return
             try:
-                scope = ActivityScope(next(key for key, name in names.items() if name == mode.get()), project.get().strip())
+                selected_mode = next(key for key, name in names.items() if name == mode.get())
+                selection = thread.get().strip()
+                thread_id = self.activity_scope.thread_id
+                if selected_mode == "thread":
+                    thread_id = thread_choices.get(selection) or parse_thread_reference(selection)
+                scope = ActivityScope(selected_mode, project.get().strip(), thread_id)
                 scope.write(self.activity_path)
             except (OSError, ValueError) as exc:
                 detail.set(str(exc))
@@ -616,10 +663,12 @@ class App:
                 self.model.clear_codex_activity()
                 self.start_activity_receiver()
                 self.changed()
+            if selected_mode == "thread":
+                thread.set(next((label for label, id_ in thread_choices.items() if id_ == thread_id), thread_id))
             detail.set(self.activity_status())
 
-        ttk.Button(content, text="Save", command=save).grid(row=3, column=0, sticky="w", pady=(12, 0))
-        ttk.Button(content, text="Close", command=window.destroy).grid(row=3, column=2, sticky="e", pady=(12, 0))
+        ttk.Button(content, text="Save", command=save).grid(row=5, column=0, sticky="w", pady=(12, 0))
+        ttk.Button(content, text="Close", command=window.destroy).grid(row=5, column=2, sticky="e", pady=(12, 0))
         content.columnconfigure(1, weight=1)
         content.update_idletasks()
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
@@ -636,7 +685,7 @@ class App:
             row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(content, text="Minutes before sleep").grid(row=1, column=0, sticky="w", pady=8)
         ttk.Entry(content, textvariable=minutes, width=8).grid(row=1, column=1, sticky="w", padx=(12, 0))
-        detail = tk.StringVar(value="A new status wakes the prism at its current brightness.")
+        detail = tk.StringVar(value="Idle sleep starts when the prism is idle and the alert queue is empty.")
         ttk.Label(content, textvariable=detail, wraplength=px(320)).grid(
             row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
