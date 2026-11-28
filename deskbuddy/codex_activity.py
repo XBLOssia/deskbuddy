@@ -17,6 +17,7 @@ import time
 
 SCOPES = ("off", "thread", "project", "profile")
 HOOK_EVENTS = ("UserPromptSubmit", "Stop", "Interrupt", "SessionEnd")
+APPROVAL_STATUS_EVENT = "ApprovalStatus"
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,128}", re.ASCII)
 MAX_PACKET = 1024
 THREAD_LINK_PREFIX = "codex://threads/"
@@ -122,6 +123,16 @@ def activity_event(payload):
     return event, session, turn
 
 
+def approval_status_event(data):
+    if data.get("hook_event_name") != APPROVAL_STATUS_EVENT:
+        return None
+    session = data.get("session_id")
+    pending = data.get("pending")
+    if not isinstance(session, str) or not IDENTIFIER.fullmatch(session) or type(pending) is not bool:
+        return None
+    return ("ApprovalOpened" if pending else "ApprovalResolved"), session, None
+
+
 class _ActivityRequest(socketserver.StreamRequestHandler):
     def handle(self):
         try:
@@ -145,10 +156,13 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
             server = self.server
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, server.token):
                 return
-            event = activity_event(data)
+            approval = approval_status_event(data)
+            if approval and approval[0] == "ApprovalOpened" and not server.includes_approval_thread(approval[1]):
+                return
+            event = approval or activity_event(data)
             if event is None or (server.thread_id and event[1] != server.thread_id):
                 return
-            if server.is_background_session and server.is_background_session(event[1]):
+            if not approval and server.is_background_session and server.is_background_session(event[1]):
                 if event[0] == "UserPromptSubmit":
                     return
                 # A start can arrive before the background thread is indexed.
@@ -160,12 +174,13 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
 
 
 class ActivityReceiver:
-    def __init__(self, endpoint, scope, *, is_background_session=None):
+    def __init__(self, endpoint, scope, *, is_background_session=None, includes_approval_thread=None):
         self.endpoint = endpoint
         self.server = socketserver.TCPServer(("127.0.0.1", 0), _ActivityRequest)
         self.server.token = secrets.token_hex(32)
         self.server.thread_id = scope.thread_id if scope.mode == "thread" else ""
         self.server.is_background_session = is_background_session if scope.mode != "thread" else None
+        self.server.includes_approval_thread = includes_approval_thread or (lambda _session: False)
         self.server.events = Queue(maxsize=256)
         try:
             project = resolved_path(scope.project) if scope.mode == "project" else None

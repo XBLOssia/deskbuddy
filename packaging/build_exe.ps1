@@ -25,7 +25,8 @@ foreach ($file in $assetFiles) {
     Copy-Item -LiteralPath (Join-Path $project "assets/pets/diogenes/$file") -Destination (Join-Path $stagedPet $file)
 }
 
-$toolPaths = @('.local/packaging-tools', '.local/solar-tools', '.local/timezone-tools', '.local/hardware-tools')
+$toolPaths = @('.local/packaging-tools', '.local/solar-tools', '.local/timezone-tools',
+    '.local/hardware-tools', '.local/approval-tools')
 $nameArgs = @()
 if ($WithNameAlerts) {
     $toolPaths += '.local/name-alert-tools'
@@ -36,7 +37,7 @@ $toolDirs = $toolPaths |
 $oldPythonPath = $env:PYTHONPATH
 try {
     $env:PYTHONPATH = (($toolDirs + @($project)) | Where-Object { $_ }) -join ';'
-    python -c "import PyInstaller, astral, tzdata, serial"
+    python -c "import PyInstaller, astral, tzdata, serial, websockets"
     if ($LASTEXITCODE -ne 0) { throw 'Missing build dependencies. See docs/WINDOWS-EXE.md.' }
     if ($WithNameAlerts) {
         python -c "import sounddevice, vosk"

@@ -19,6 +19,7 @@ from zoneinfo import ZoneInfo
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, save_state
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
+from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
 from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
 from .pet_library import PetLibrary
@@ -235,6 +236,7 @@ class App:
         self.activity_scope = ActivityScope()
         self.activity_receiver = None
         self.desktop_activity = None
+        self.approval_observer = None
         self.activity_seen = False
         self.activity_error = ""
         self.activity_storage_ok = True
@@ -551,6 +553,7 @@ class App:
             self.activity_receiver = ActivityReceiver(
                 self.activity_endpoint, self.activity_scope,
                 is_background_session=watcher.is_background_thread if watcher else None,
+                includes_approval_thread=watcher.includes_thread if watcher else None,
             )
         except (OSError, ValueError):
             self.activity_error = "Could not start the local receiver."
@@ -558,8 +561,12 @@ class App:
         self.desktop_activity = watcher
         if watcher:
             watcher.start(self.activity_receiver.submit)
+            self.approval_observer = ApprovalObserver(watcher, self.activity_receiver.submit)
 
     def stop_activity_receiver(self):
+        if self.approval_observer:
+            self.approval_observer.close()
+            self.approval_observer = None
         if self.desktop_activity:
             self.desktop_activity.close()
             self.desktop_activity = None
@@ -581,7 +588,8 @@ class App:
             detail = self.desktop_activity.status
         else:
             detail = "Waiting for trusted hooks"
-        return f"Codex activity · {scope}\n{detail}"
+        approvals = f"{self.approval_observer.status} (experimental)" if self.approval_observer else ""
+        return "\n".join(line for line in (f"Codex activity · {scope}", detail, approvals) if line)
 
     def open_codex_activity(self):
         window = tk.Toplevel(self.root)
@@ -1384,8 +1392,8 @@ class App:
                 self.alert_title.config(text=badge + current.title + repeats, fg=color)
                 self.alert_detail.config(text=current.detail)
                 if not current.dismissible:
-                    hint = "This notice clears when you answer in Codex."
-                    ack_label = "Answer in Codex"
+                    hint = "Resolve the pending request in Codex."
+                    ack_label = "Open Codex to respond"
                 elif current.kind == "reply":
                     hint = "This reply moves to the green badge after 15 seconds."
                     ack_label = "Got it  F5"

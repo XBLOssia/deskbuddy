@@ -121,8 +121,8 @@ selected scope. **Input needed** remains queued until the form is answered in
 Codex. Each form clears independently. The reader uses local question-tool
 and response records and keeps only opaque request IDs and pending status.
 The pilot watches questions opened while it is running. Plain-text questions
-arrive as part of the normal reply, and permission prompts are a separate
-integration. Firmware with live input support shows **INPUT NEEDED**.
+arrive as part of the normal reply. Firmware with live input support shows
+**INPUT NEEDED**.
 
 When Codex marks a watched local Desktop reply read, Desk Buddy removes the
 matching finished notice and updates the green badge. For chats with turn
@@ -143,6 +143,43 @@ Saved files are validated before loading and replaced atomically when saving. If
 
 If you pass a custom `--state` path, put it in a private data directory.
 Desk Buddy stores the profile settings and imported pets beside that file.
+
+## Experimental approvals from a shared App Server
+
+With Codex watching enabled, Desk Buddy automatically connects when a shared
+App Server exposes the default control socket for the same Codex profile. It
+starts and stops its own connection and reconnects if the socket becomes
+available later. Install the WebSocket dependency once for source launches.
+
+```powershell
+python -m pip install --target .local/approval-tools websockets==16.0
+```
+
+The connection uses the local Codex CLI on PATH. Open **View → Codex activity…**
+to check its status. Desk Buddy reads the status of loaded chats in the active
+watch scope. It shows one **Input needed** notice per chat while an approval
+is pending. Resolving the approval in Codex clears the notice.
+
+The shared server must own the watched chats. On the tested Windows build,
+standard Codex Desktop startup uses a private standard-I/O connection. Running
+a separate daemon does not move those chats onto its control socket. The
+Desktop history reader still handles structured questions in those chats.
+The command-line observer remains available for a custom local socket.
+
+A temporary loopback test with Codex Desktop and Desk Buddy on the same
+App Server verified that a native approval raised **Input needed** on the
+prism and that resolving it cleared the alert. That launch lacked some of
+Desktop's usual tools. Automatic shared startup with the full Desktop toolset
+remains unverified on Windows. Keep the standard Desktop launch for everyday
+use.
+
+For a temporary local WebSocket test, launch Desk Buddy with
+`DESKBUDDY_APP_SERVER_WS_URL` set to the existing server's
+`ws://127.0.0.1:PORT` address. Desk Buddy only reads chat status and
+reconnects automatically. An unauthenticated loopback listener still exposes
+the full App Server API to local programs. Use it only for a bounded test.
+The override is scoped to the launch environment.
+[Codex App Server transports and authentication](https://learn.chatgpt.com/docs/app-server#protocol)
 
 ## Hardware direction
 

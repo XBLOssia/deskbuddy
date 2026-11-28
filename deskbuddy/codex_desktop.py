@@ -173,6 +173,9 @@ class DesktopActivity:
             pass
         return False
 
+    def includes_thread(self, session):
+        return session in self.files.values()
+
     def discover(self):
         if self.database is None or not self.database.is_file():
             self.database = _state_database(self.home)

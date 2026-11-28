@@ -162,15 +162,16 @@ class Model:
     def codex_event(self, event, session_id, turn):
         key = f"codex:{session_id}"
         identity = key, turn
-        question_key = f"{key}:question:{turn}"
-        if event == "QuestionOpened":
-            if any(alert.key == question_key for alert in self.alerts):
+        if event in ("QuestionOpened", "QuestionResolved", "ApprovalOpened", "ApprovalResolved"):
+            approval = event.startswith("Approval")
+            request_key = f"{key}:approval" if approval else f"{key}:question:{turn}"
+            if event.endswith("Resolved"):
+                return self._remove_alert(request_key)
+            if any(alert.key == request_key for alert in self.alerts):
                 return False
-            self.notify(question_key, "input", "Input needed",
-                        "Answer the pending question in Codex.", session_id=key)
+            detail = "Approve or deny the pending request in Codex." if approval else "Answer the pending question in Codex."
+            self.notify(request_key, "input", "Input needed", detail, session_id=key)
             return True
-        if event == "QuestionResolved":
-            return self._remove_alert(question_key)
         if event in ("QuestionsCleared", "SessionEnd"):
             count = len(self.alerts)
             self.alerts = [alert for alert in self.alerts if alert.kind != "input" or alert.session_id != key]

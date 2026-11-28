@@ -40,6 +40,8 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
 - **View → Codex activity…** selects one thread, a project, or a Windows profile for the local
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
+- Experimental Codex approval alerts can show **Input needed** on the desktop
+  and prism for chats on a shared local App Server. See [setup and limits](docs/PROTOTYPE.md#experimental-approvals-from-a-shared-app-server).
 - A movable, always-on-top floating view; open it with **Ctrl+M**.
 - Keyboard controls: **F1** name test, **F2** working, **F3** approval, **F4** ready reply, **F5** dismiss the current notice from either companion window.
 - Press **F6** to review and acknowledge individual alerts or resolve a waiting
