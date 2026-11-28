@@ -1,4 +1,4 @@
-"""Native desktop proof using only Python's standard library."""
+"""Native desktop companion with optional local integrations."""
 
 import argparse
 from collections import Counter
@@ -20,6 +20,7 @@ from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_
 from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, save_state
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_desktop import DesktopActivity, recent_desktop_threads
+from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
@@ -49,6 +50,7 @@ class AlertQueueEntry:
     notice_key: str | None = None
     test_session: str | None = None
     in_badge: bool = False
+    dismissible: bool = True
 
     @property
     def identity(self):
@@ -219,6 +221,15 @@ class App:
         self.queue_window = None
         self.foreground_key = None
         self.prism_setup = None
+        self.name_window = None
+        self.name_listener = None
+        self.name_path = self.state_path.parent / "name-alert.json"
+        self.name_storage_ok = True
+        try:
+            self.name_settings = NameAlertSettings.read(self.name_path)
+        except (OSError, ValueError, RecursionError):
+            self.name_settings = NameAlertSettings()
+            self.name_storage_ok = False
         self.activity_path = self.state_path.parent / "codex-activity.json"
         self.activity_endpoint = self.state_path.parent / "codex-endpoint.json"
         self.activity_scope = ActivityScope()
@@ -364,8 +375,9 @@ class App:
                        font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
         self.activity_label = label(left, size=10, color=MUTED, justify="left", wraplength=265)
         self.activity_label.pack(anchor="w", pady=(8, 0))
-        label(left, "Microphone: off · no audio captured",
-              10, MUTED, justify="left").pack(anchor="w", side="bottom", pady=(15, 0))
+        button(left, "Name alerts…", self.open_name_alerts, padx=8).pack(anchor="w", pady=(5, 0))
+        self.microphone_label = label(left, size=10, color=MUTED, justify="left", wraplength=265)
+        self.microphone_label.pack(anchor="w", pady=(3, 0))
 
         right = tk.Frame(body, bg=BG)
         right.grid(row=0, column=1, sticky="nsew")
@@ -484,6 +496,7 @@ class App:
         view.add_command(label="Floating view", accelerator="Ctrl+M", command=self.open_compact)
         view.add_command(label="Alert queue…", accelerator="F6", command=self.open_alert_queue)
         view.add_command(label="Codex activity…", command=self.open_codex_activity)
+        view.add_command(label="Name alerts…", command=self.open_name_alerts)
         view.add_command(label="Prism sleep…", command=self.open_prism_sleep)
         view.add_separator()
         for name, section in (("Timer", timer), ("Alerts", attention), ("Buddy and prism", left), ("Test signals", tests)):
@@ -1036,6 +1049,114 @@ class App:
         self.model.test_name()
         self.changed()
 
+    def microphone_status(self):
+        status = self.name_listener.status if self.name_listener else "Off"
+        return f"Microphone: {status}"
+
+    def open_name_alerts(self):
+        if self.name_window and self.name_window.winfo_exists():
+            self.name_window.lift()
+            return
+        window = self.name_window = tk.Toplevel(self.root)
+        window.title("Name alerts")
+        page = ScrollPane(window)
+        content = ttk.Frame(page.canvas, padding=16)
+        page.set_content(content)
+        content.columnconfigure(1, weight=1)
+        settings = self.name_settings
+        definitions = (
+            ("Name or phrase", "name", settings.name),
+            ("Decoy phrases (comma separated)", "decoys", ", ".join(settings.decoys)),
+            ("Match confidence (0–100)", "confidence", str(settings.confidence)),
+            ("Cooldown (seconds)", "cooldown", str(settings.cooldown)),
+        )
+        fields, entries = {}, []
+        for row, (title, key, value) in enumerate(definitions):
+            variable = fields[key] = tk.StringVar(value=value)
+            ttk.Label(content, text=title).grid(row=row, column=0, sticky="w", pady=4)
+            entry = ttk.Entry(content, textvariable=variable, width=29)
+            entry.grid(row=row, column=1, sticky="ew", padx=(10, 0), pady=4)
+            entries.append(entry)
+        device = tk.StringVar(value=settings.device)
+        ttk.Label(content, text="Microphone").grid(row=4, column=0, sticky="w", pady=4)
+        picker = ttk.Combobox(content, textvariable=device, state="readonly")
+        picker.grid(row=4, column=1, sticky="ew", padx=(10, 0), pady=4)
+        feedback = tk.StringVar()
+        status = tk.StringVar()
+        ttk.Label(content, textvariable=status, wraplength=px(420)).grid(
+            row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ttk.Label(content, textvariable=feedback, wraplength=px(420)).grid(
+            row=6, column=0, columnspan=2, sticky="w")
+
+        def reload_inputs():
+            try:
+                options = input_devices()
+            except Exception:
+                options = {DEFAULT_MICROPHONE: None}
+            picker.configure(values=tuple(dict.fromkeys((*options, device.get()))))
+
+        picker.configure(postcommand=reload_inputs)
+
+        def save(start=False):
+            if self.name_listener and self.name_listener.worker.is_alive():
+                return
+            if not self.name_storage_ok:
+                feedback.set("Move the unreadable name alert settings file aside before saving.")
+                return
+            try:
+                choice = NameAlertSettings(
+                    name=fields["name"].get().strip(),
+                    decoys=tuple(part.strip() for part in fields["decoys"].get().split(",") if part.strip()),
+                    device=device.get(),
+                    confidence=int(fields["confidence"].get()), cooldown=int(fields["cooldown"].get()),
+                )
+                if start and not choice.name:
+                    raise ValueError("Enter the name or phrase you want to detect.")
+                choice.save(self.name_path)
+            except (OSError, ValueError) as exc:
+                feedback.set(str(exc))
+                return
+            self.name_settings = choice
+            feedback.set("Settings saved.")
+            if start:
+                self.name_listener = NameListener(choice, data_root() / ".local" / NAME_MODEL)
+                feedback.set("")
+
+        def pause():
+            if self.name_listener:
+                self.name_listener.stop()
+
+        buttons = ttk.Frame(content)
+        buttons.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        start_button = ttk.Button(buttons, text="Start listening", command=lambda: save(start=True))
+        start_button.pack(side="left")
+        pause_button = ttk.Button(buttons, text="Pause", command=pause)
+        pause_button.pack(side="left", padx=(6, 0))
+        save_button = ttk.Button(buttons, text="Save settings", command=save)
+        save_button.pack(side="left", padx=(6, 0))
+        def close():
+            window.after_cancel(refresh_timer)
+            window.destroy()
+
+        ttk.Button(buttons, text="Close", command=close).pack(side="right")
+
+        def refresh_controls():
+            nonlocal refresh_timer
+            active = self.name_listener is not None and self.name_listener.worker.is_alive()
+            status.set(self.microphone_status())
+            can_pause = active and not self.name_listener.stopping.is_set()
+            pause_button.configure(state="normal" if can_pause else "disabled")
+            for control in (*entries, start_button, save_button):
+                control.configure(state="disabled" if active else "normal")
+            picker.configure(state="disabled" if active else "readonly")
+            refresh_timer = window.after(200, refresh_controls)
+
+        refresh_timer = None
+        refresh_controls()
+        window.protocol("WM_DELETE_WINDOW", close)
+        content.update_idletasks()
+        fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
+
     def clear_simulations(self):
         self.model.clear_simulations()
         self.changed()
@@ -1124,7 +1245,7 @@ class App:
 
     def sync_queue_actions(self):
         selected = self.selected_queue_entry()
-        self.queue_ack.config(state="normal" if selected and selected.notice_key else "disabled")
+        self.queue_ack.config(state="normal" if selected and selected.notice_key and selected.dismissible else "disabled")
         self.queue_resolve.config(state="normal" if selected and selected.test_session else "disabled")
 
     def select_queue_entry(self, index):
@@ -1163,7 +1284,7 @@ class App:
                 test_session = alert.session_id
                 waiting.pop(test_session)
             entries.append(AlertQueueEntry(f"{location} · {title} · {timestamp}",
-                                           alert.key, test_session, in_badge))
+                                           alert.key, test_session, in_badge, alert.dismissible))
         for key, session in waiting.items():
             entries.append(AlertQueueEntry(f"Waiting after dismissal · Test · {SESSION_LABELS[session.status]}"
                                            f" · {session.label}", test_session=key))
@@ -1221,6 +1342,10 @@ class App:
                 lines.append(extra)
             if self.model.prism_idle_sleep and self.prism.idle_sleep_supported is False:
                 lines.append("Auto-sleep requires newer prism firmware.")
+            if self.prism.name_label_supported is False:
+                lines.append("The Name Alert label requires newer prism firmware.")
+            if self.prism.input_label_supported is False:
+                lines.append("The Input needed label requires newer prism firmware.")
             self.prism_status.config(text="\n".join(lines))
         else:
             self.prism_status.config(text="Prism: not paired" + (f"\n{self.schedule_error}" if self.schedule_error else ''))
@@ -1233,6 +1358,7 @@ class App:
         repeats = f"  (×{current.count})" if current and current.count > 1 else ""
         status = self.model.status(attention)
         self.activity_label.config(text=self.activity_status())
+        self.microphone_label.config(text=self.microphone_status())
         signature = (mood, status, self.foreground_key, len(parked), tuple(self.model.counts()),
                      tuple((a.key, a.count) for a in queue),
                      tuple((k, v.turn, v.status) for k, v in self.model.sessions.items()))
@@ -1257,10 +1383,17 @@ class App:
                 color = {"name": PINK, "input": AMBER}.get(current.kind, MINT)
                 self.alert_title.config(text=badge + current.title + repeats, fg=color)
                 self.alert_detail.config(text=current.detail)
-                self.queue_label.config(text=breakdown or (
-                    "This reply moves to the green badge after 15 seconds." if current.kind == "reply"
-                    else "Stays here until you acknowledge it."))
-                self.ack_button.config(text="Dismiss notice  F5" if current.kind == "input" else "Got it  F5", state="normal")
+                if not current.dismissible:
+                    hint = "This notice clears when you answer in Codex."
+                    ack_label = "Answer in Codex"
+                elif current.kind == "reply":
+                    hint = "This reply moves to the green badge after 15 seconds."
+                    ack_label = "Got it  F5"
+                else:
+                    hint = "Stays here until you acknowledge it."
+                    ack_label = "Dismiss notice  F5" if current.kind == "input" else "Got it  F5"
+                self.queue_label.config(text=breakdown or hint)
+                self.ack_button.config(text=ack_label, state="normal" if current.dismissible else "disabled")
             else:
                 self.alert_title.config(text=status if parked or waiting else "All clear", fg=TEXT)
                 detail = "Alerts stay here until acknowledged."
@@ -1284,9 +1417,10 @@ class App:
             if current:
                 source = "TEST ALERT" if current.simulated else "TIMER ALERT" if current.kind == "timer" else ""
             else:
-                source = self.activity_status().split("\n")[0] if self.activity_receiver else "AI test signals only · microphone off"
+                source = self.activity_status().split("\n")[0] if self.activity_receiver else "AI test signals only"
             self.compact_badge.config(text=f"{pending} · {source}" if source else pending)
-            self.compact_ack.config(state="normal" if current else "disabled",
+            self.compact_mic_status.config(text=self.microphone_status())
+            self.compact_ack.config(state=self.ack_button.cget("state"),
                                     text=self.ack_button.cget("text"))
 
     def preview_value(self):
@@ -1321,6 +1455,8 @@ class App:
         self.compact_buddy.pack()
         self.compact_status = label(panel, size=13, bold=True, wraplength=290, height=2)
         self.compact_status.pack(fill="x", pady=(8, 3))
+        self.compact_mic_status = label(panel, size=9, color=MUTED, wraplength=290)
+        self.compact_mic_status.pack(fill="x")
         self.compact_clock = label(panel, size=11, wraplength=290, height=2)
         self.compact_clock.pack(fill="x")
         self.compact_progress = ttk.Progressbar(panel, style="Buddy.Horizontal.TProgressbar", maximum=1)
@@ -1354,6 +1490,8 @@ class App:
             for event in self.activity_receiver.drain():
                 self.activity_seen = True
                 self.model.codex_event(*event)
+        if self.name_listener and self.name_listener.take_hit():
+            self.model.heard_name()
         self.update_brightness_schedule()
         self.render()
         self.root.after(200, self.refresh)
@@ -1363,6 +1501,9 @@ class App:
         self.persist()
         self.running = False
         self.stop_activity_receiver()
+        if self.name_listener:
+            self.name_listener.stop()
+            self.name_listener.worker.join(timeout=0.3)
         if self.prism:
             self.prism.close()
         self.root.destroy()

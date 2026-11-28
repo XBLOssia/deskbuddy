@@ -28,6 +28,7 @@ def verify_ui():
     from deskbuddy.app import App
     from deskbuddy.codex_activity import ActivityScope
     from deskbuddy.model import load_state
+    from deskbuddy.name_listener import NameAlertSettings
     from deskbuddy.schedule_settings import read_schedule
     with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory:
         root = tk.Tk()
@@ -104,6 +105,22 @@ def verify_ui():
         assert app.queue_list.size() == 1 and app.queue_entries[0].notice_key == 'codex:second-thread:second-turn'
         app.queue_window.destroy()
         app.close_compact()
+        app.model.clear_codex_activity()
+        app.model.codex_event('QuestionOpened', 'watched-thread', 'question-call')
+        app.open_compact()
+        assert app.alert_title.cget('text') == 'Input needed'
+        assert app.compact_status.cget('text') == 'Input needed'
+        assert str(app.compact_ack.cget('state')) == 'disabled'
+        app.open_alert_queue()
+        app.select_queue_entry(0)
+        assert str(app.queue_ack.cget('state')) == 'disabled'
+        assert str(app.queue_resolve.cget('state')) == 'disabled'
+        app.model.codex_event('QuestionResolved', 'watched-thread', 'question-call')
+        app.render()
+        assert app.queue_list.size() == 0
+        assert app.compact_status.cget('text') != 'Input needed'
+        app.queue_window.destroy()
+        app.close_compact()
         app.open_prism_sleep()
         sleep_window = next(window for window in root.winfo_children()
                             if isinstance(window, tk.Toplevel) and window.title() == 'Prism sleep')
@@ -112,6 +129,26 @@ def verify_ui():
             for child in widget.winfo_children():
                 yield child
                 yield from descendants(child)
+
+        with patch('deskbuddy.app.NameListener') as listener:
+            assert app.microphone_status() == 'Microphone: Off'
+            app.open_name_alerts()
+            widgets = list(descendants(app.name_window))
+            controls = {widget.cget('text'): widget for widget in widgets if isinstance(widget, ttk.Button)}
+            name = next(widget for widget in widgets if type(widget) is ttk.Entry)
+            controls['Start listening'].invoke()
+            listener.assert_not_called()
+            name.insert(0, 'Alex')
+            controls['Save settings'].invoke()
+            listener.assert_not_called()
+            assert NameAlertSettings.read(app.name_path).name == 'Alex'
+            assert str(controls['Pause'].cget('state')) == 'disabled'
+            controls['Start listening'].invoke()
+            listener.assert_called_once()
+            assert listener.call_args.args[0].name == 'Alex'
+            controls['Close'].invoke()
+            listener.return_value.stop.assert_not_called()
+            app.name_listener = None
 
         with patch.dict('os.environ', {'CODEX_HOME': directory}), patch(
                 'deskbuddy.app.recent_desktop_threads',

@@ -1,4 +1,4 @@
-param([switch]$Force, [switch]$Preview, [switch]$Stage)
+param([switch]$Force, [switch]$Preview, [switch]$Stage, [switch]$WithNameAlerts)
 
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -25,18 +25,29 @@ foreach ($file in $assetFiles) {
     Copy-Item -LiteralPath (Join-Path $project "assets/pets/diogenes/$file") -Destination (Join-Path $stagedPet $file)
 }
 
-$toolDirs = @('.local/packaging-tools', '.local/solar-tools', '.local/timezone-tools', '.local/hardware-tools') |
+$toolPaths = @('.local/packaging-tools', '.local/solar-tools', '.local/timezone-tools', '.local/hardware-tools')
+$nameArgs = @()
+if ($WithNameAlerts) {
+    $toolPaths += '.local/name-alert-tools'
+    $nameArgs = @('--collect-all', 'vosk', '--collect-all', '_sounddevice_data', '--hidden-import', 'sounddevice')
+}
+$toolDirs = $toolPaths |
     ForEach-Object { Join-Path $project $_ } | Where-Object { Test-Path -LiteralPath $_ }
 $oldPythonPath = $env:PYTHONPATH
 try {
     $env:PYTHONPATH = (($toolDirs + @($project)) | Where-Object { $_ }) -join ';'
     python -c "import PyInstaller, astral, tzdata, serial"
     if ($LASTEXITCODE -ne 0) { throw 'Missing build dependencies. See docs/WINDOWS-EXE.md.' }
+    if ($WithNameAlerts) {
+        python -c "import sounddevice, vosk"
+        if ($LASTEXITCODE -ne 0) { throw 'Missing name alert dependencies. See docs/WINDOWS-EXE.md.' }
+    }
     python -m PyInstaller --noconfirm --clean --onefile --windowed --name 'Desk Buddy' `
         --paths $project --distpath (Join-Path $runDir 'dist') --workpath (Join-Path $runDir 'work') `
         --specpath (Join-Path $runDir 'spec') --add-data "$(Join-Path $runDir 'input/assets');assets" `
         --collect-submodules astral --collect-data tzdata --hidden-import tzdata `
         --hidden-import serial --hidden-import firmware.prism_test.setup_prism `
+        @nameArgs `
         (Join-Path $project 'packaging/desktop_entry.py')
     if ($LASTEXITCODE -ne 0) { throw 'Executable build failed.' }
     $bundle = Join-Path $runDir 'dist/Desk Buddy.exe'

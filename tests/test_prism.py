@@ -33,6 +33,67 @@ class PrismTest(unittest.TestCase):
             path.write_text(json.dumps({'host': '192.0.2.10', 'key': 'bad'}), encoding='utf-8')
             self.assertIsNone(load_pairing(path))
 
+    def test_live_name_label_and_older_firmware_count_fallback(self):
+        model = Model()
+        model.test_name()
+        model.heard_name()
+        model.clear_simulations()
+        snapshot = display_snapshot(model, False)
+        self.assertEqual(snapshot, ('NAME ALERT', 'N', 0, 0, 1, 0))
+        self.assertFalse(model.attention().foreground.simulated)
+
+        for cap, state, pulse in ((b'OK NAME', 'NAME ALERT', 1), (b'ERR', 'IDLE', 0)):
+            messages = queue.Queue()
+
+            def exchange(link, message):
+                messages.put(message)
+                if message.endswith('\tCAPS NAME\n'):
+                    return cap
+                return b'OK V6' if message.endswith('\tCAPS\n') else b'OK'
+
+            with self.subTest(cap=cap), patch.object(PrismLink, 'exchange', exchange):
+                link = PrismLink('192.0.2.10', 'a' * 32)
+                try:
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                    self.assertIn('\tV6\tIDLE\t', messages.get(timeout=2))
+                    link.set_alert_pulses(True)
+                    link.set_snapshot(snapshot)
+                    sent = []
+                    while not sent or not sent[-1].endswith(f'\t{pulse}\t1\n'):
+                        sent.append(messages.get(timeout=2))
+                    self.assertIn('\tCAPS NAME\n', ''.join(sent))
+                    self.assertTrue(sent[-1].endswith(f'\tV6\t{state}\tN\t0\t0\tN\tnone\tkeep\t{pulse}\t1\n'))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
+    def test_prism_negotiates_input_label_and_clears_it_on_answer(self):
+        for cap, state in ((b'OK INPUT', 'INPUT NEEDED'), (b'ERR', 'IDLE')):
+            messages = queue.Queue()
+
+            def exchange(link, message):
+                messages.put(message)
+                if message.endswith('\tCAPS INPUT\n'):
+                    return cap
+                return b'OK V6' if message.endswith('\tCAPS\n') else b'OK'
+
+            with self.subTest(cap=cap), patch.object(PrismLink, 'exchange', exchange):
+                link = PrismLink('192.0.2.10', 'a' * 32)
+                model = Model()
+                try:
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                    self.assertIn('\tV6\tIDLE\t', messages.get(timeout=2))
+                    model.codex_event('QuestionOpened', 'watched', 'first')
+                    link.set_snapshot(display_snapshot(model, False))
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS INPUT\n'))
+                    self.assertTrue(messages.get(timeout=2).endswith(f'\tV6\t{state}\tN\t0\t0\tN\tnone\tkeep\t0\t1\n'))
+                    model.codex_event('QuestionResolved', 'watched', 'first')
+                    link.set_snapshot(display_snapshot(model, False))
+                    self.assertTrue(messages.get(timeout=2).endswith('\tV6\tIDLE\tN\t0\t0\tN\tnone\tkeep\t0\t0\n'))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
     def test_timer_snapshot_survives_overlapping_attention(self):
         now = [100.0]
         model = Model(clock=lambda: now[0])

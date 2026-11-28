@@ -24,6 +24,11 @@ The script prints the staged executable path.
 Build intermediates stay under
 `.local/packaging/`. The executable and build outputs are not committed.
 
+For an executable with offline name recognition, install the tools in the
+[name alert setup guide](PROTOTYPE.md#local-name-alerts) and add
+`-WithNameAlerts` when building. The speech model is loaded from the
+executable's `.local/vosk-model-small-en-us-0.15` folder at runtime.
+
 The build uses an explicit allowlist of public bundled pet assets; local
 settings, pairing keys, imported pets, production archives and artwork source
 files are not deliberately bundled. Astral, IANA time-zone data and pyserial

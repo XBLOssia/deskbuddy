@@ -1,12 +1,13 @@
 # Desk Buddy
 
 A Windows desktop companion with visible timers, persistent alerts and an
-expressive pet. Built with Python and Tkinter, with no third-party runtime
-packages or API keys.
+expressive pet. The core app uses Python and Tkinter. Optional local integrations
+use additional packages. No API keys are required.
 
 This is a desktop prototype with an experimental **ESP32-S3-LCD-1.3 prism** output.
-The timer works now. An opt-in pilot accepts local Codex activity. The manually
-triggered AI and name-call signals are labeled simulations.
+The timer works now. Opt-in features accept local Codex activity and detect a
+chosen name or phrase through a microphone. Manually triggered signals are
+labeled simulations.
 
 Inspired by [Joe Bentham's desk-buddy](https://github.com/joebentham/desk-buddy),
 [MakerSteele's linear-clock-app](https://github.com/MakerSteele/linear-clock-app)
@@ -33,6 +34,8 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - Name calls and timer completion stay on top. New replies can briefly take the foreground, then move to a green badge after 15 seconds.
 - Both companion views and the current prism firmware show the pending alert total, including the current notice. The desktop breaks stacked notices down by type. Repeated occurrences grouped under one notice count once.
 - Optional prism brightness pulses distinguish a name alert from timer completion.
+- **View → Name alerts…** selects a microphone and tunes offline name detection.
+  Listening starts only on request. See [name alert setup](docs/PROTOTYPE.md#local-name-alerts).
 - Optional **Prism sleep** turns the backlight off after an idle period. The default delay is five minutes.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
 - **View → Codex activity…** selects one thread, a project, or a Windows profile for the local
@@ -57,7 +60,7 @@ Pet-library synchronization is manual.
 
 ## Development status
 
-Microphone capture, tray integration and startup registration are planned.
+Tray integration and startup registration are planned.
 The experimental prism firmware displays Diogenes status artwork and a timer
 over paired local Wi-Fi. Choose character or enlarged-symbol view in the
 companion, and use **Prism setup…** beside the preview for device setup. The

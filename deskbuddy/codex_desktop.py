@@ -12,6 +12,7 @@ import threading
 import time
 
 from .codex_activity import IDENTIFIER, common_git_dir, matches_project, resolved_path
+from .codex_questions import DesktopQuestions
 
 
 DESKTOP_ORIGINS = ("Codex Desktop", "codex_work_desktop")
@@ -84,7 +85,7 @@ def recent_desktop_threads(codex_home=None):
 
 
 def desktop_event(raw, session, since):
-    # Skip tool traffic, prompts and response items before parsing JSON.
+    # Only lifecycle records reach this parser.
     if b'"event_msg"' not in raw[:192] or not any(kind in raw[:512] for kind in RECORD_TYPES):
         return None
     try:
@@ -142,6 +143,7 @@ class DesktopActivity:
         self.next_discovery = 0.0
         self.files = {}
         self.completed_turns = {}
+        self.questions = {}
         self.legacy_reads: dict[str, dict[str, _LegacyReadSample]] = {}
 
     def selected(self, cwd):
@@ -207,6 +209,9 @@ class DesktopActivity:
             if cursor is None or size < cursor.offset:
                 offset = max(0, size - INITIAL_TAIL)
                 cursor = self.cursors[path] = _Cursor(offset, discard=offset > 0)
+            if session not in self.questions:
+                self.questions[session] = DesktopQuestions(self.since)
+            questions = self.questions[session]
             stream.seek(cursor.offset)
             # Bound each file's work while catching up after a burst of output.
             limit = cursor.offset + 8_000_000
@@ -224,7 +229,13 @@ class DesktopActivity:
                 cursor.offset = stream.tell()
                 event = desktop_event(raw, session, self.since)
                 if event:
+                    if event[0] in ("Stop", "Interrupt", "TurnEnded"):
+                        for name, call in questions.end_turn():
+                            yield name, session, call
                     yield event
+                else:
+                    for name, call in questions.read(raw):
+                        yield name, session, call
 
     def desktop_unread_snapshot(self):
         database = self.home / ".codex-global-state.sqlite"
@@ -328,6 +339,9 @@ class DesktopActivity:
             try:
                 previously_visible = bool(self.files)
                 self.files = self.discover()
+                for session in self.questions.keys() - set(self.files.values()):
+                    if self.questions.pop(session).pending:
+                        yield "QuestionsCleared", session, None
                 if self.scope.mode == "thread" and not self.files:
                     self.status = "Waiting for the selected local thread"
                     if previously_visible:

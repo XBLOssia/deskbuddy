@@ -6,7 +6,7 @@ From this folder, run:
 python -m deskbuddy
 ```
 
-On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for a launch without a terminal. `run.ps1` is another launcher. Requires Python 3.10 or newer with Tkinter; this development PC was tested with Python 3.13.15 and Tk 8.6. There are no third-party packages or API keys to install.
+On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for a launch without a terminal. `run.ps1` is another launcher. The core app requires Python 3.10 or newer with Tkinter. The optional features list their dependencies below. No API keys are required.
 
 ## What works now
 
@@ -42,8 +42,38 @@ same queue to review replies while another notice is on screen.
 ## Real and simulated inputs
 
 The timer is functional. The manually triggered AI states and name alerts are
-labeled tests. The local Codex pilot has its own activity labels. The floating
-window is a regular interactive window.
+labeled tests. Live Codex activity and microphone alerts have their own labels.
+The floating window is a regular interactive window.
+
+### Local name alerts
+
+For the Python launcher, install the optional recognition tools from the
+project directory.
+
+```powershell
+python -m pip install --target .local/name-alert-tools vosk==0.3.45 sounddevice==0.5.6
+```
+
+Download `vosk-model-small-en-us-0.15` from the [Vosk model list](https://alphacephei.com/vosk/models).
+Extract it into `.local` so the model file is at
+`.local/vosk-model-small-en-us-0.15/am/final.mdl`.
+
+Open **View → Name alerts…**, enter a name or short phrase, and select an input.
+**Start listening** opens the microphone for the current run. Both companion
+views show its status. **Pause** releases the input. The app starts with the
+microphone off every time. The name, decoys and tuning are saved locally in
+`.local/name-alert.json`. Audio and recognition text stay in memory and are
+neither saved to disk nor sent across the network.
+
+A finalized match shows a steady **Someone may be calling you** alert in the
+same queue as timer completion. **F1** still tests the alert visuals without
+opening a microphone. Use **Match confidence** to tune sensitivity and
+**Cooldown** to space repeated matches. Add decoy phrases when an unwanted
+phrase contains the same recognized words as the name.
+
+The included setup uses an English speech model. Real-room misses, false
+alerts and response time still need testing. This input captures a microphone.
+Direct meeting and headphone audio capture is a separate roadmap item.
 
 ### Local Codex pilot
 
@@ -84,8 +114,15 @@ One-thread watching works with the Desktop reader. Existing Desk Buddy command
 hooks can also forward events for the selected thread ID.
 
 Prompts, replies, transcript paths and project paths stay out of forwarded
-event messages. Activity is held in memory while Desk Buddy runs. The pilot
-observes turn lifecycle events and leaves permission and input handling to Codex.
+event messages. Activity is held in memory while Desk Buddy runs.
+
+The local Desktop reader watches new structured Codex questions in the
+selected scope. **Input needed** remains queued until the form is answered in
+Codex. Each form clears independently. The reader uses local question-tool
+and response records and keeps only opaque request IDs and pending status.
+The pilot watches questions opened while it is running. Plain-text questions
+arrive as part of the normal reply, and permission prompts are a separate
+integration. Firmware with live input support shows **INPUT NEEDED**.
 
 When Codex marks a watched local Desktop reply read, Desk Buddy removes the
 matching finished notice and updates the green badge. For chats with turn
@@ -103,6 +140,9 @@ Simulated sessions and name alerts do not survive a restart. Timer state does: a
 Timer anchors use the PC's wall clock, allowing recovery across app restarts and sleep. Changing the system clock affects a running timer. The application does not yet compensate for manual clock changes. The count-up bar fills against the entered duration as a reference; count-up does not stop automatically.
 
 Saved files are validated before loading and replaced atomically when saving. If a file cannot be loaded, the original is kept, a notice appears in the footer, and that run does not overwrite it. Stop the app and move the invalid file aside to create fresh state.
+
+If you pass a custom `--state` path, put it in a private data directory.
+Desk Buddy stores the profile settings and imported pets beside that file.
 
 ## Hardware direction
 

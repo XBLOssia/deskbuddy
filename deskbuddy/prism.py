@@ -10,7 +10,8 @@ from pathlib import Path
 from .model import MAX_IDLE_SLEEP_MINUTES
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
-STATES = {"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "NAME TEST", "TIMER DONE", "REPLY TEST"} | CODEX_STATES
+NAME_STATES = {"NAME TEST", "NAME ALERT"}
+STATES = {"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"} | CODEX_STATES | NAME_STATES
 MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
 
 def display_state(model, attention=None):
@@ -18,8 +19,11 @@ def display_state(model, attention=None):
     if current:
         if current.kind == "reply" and not current.simulated:
             return "CODEX READY"
-        return {"name": "NAME TEST", "input": "INPUT TEST", "reply": "REPLY TEST",
-                "timer": "TIMER DONE"}[current.kind]
+        if current.kind == "name":
+            return "NAME TEST" if current.simulated else "NAME ALERT"
+        if current.kind == "input":
+            return "INPUT TEST" if current.simulated else "INPUT NEEDED"
+        return {"reply": "REPLY TEST", "timer": "TIMER DONE"}[current.kind]
     working, waiting, _ = model.counts()
     if waiting:
         return "INPUT TEST"
@@ -68,6 +72,8 @@ class PrismLink:
         self.alert_pulses = False
         self.idle_sleep_minutes = 0
         self.idle_sleep_supported = None
+        self.name_label_supported = None
+        self.input_label_supported = None
         self.lock = threading.Lock()
         self.status = "Connecting"
         self.stop_event = threading.Event()
@@ -168,7 +174,7 @@ class PrismLink:
                     state, phase, seconds, fraction, pending, parked = self.snapshot
                     schedule = self.schedule
                     display_mode = self.display_mode
-                    pulses = self.alert_pulses and state in ('NAME TEST', 'TIMER DONE')
+                    pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
                     idle_minutes = self.idle_sleep_minutes
                 if idle_minutes and supports_sleep is None:
                     if supports_count:
@@ -188,6 +194,23 @@ class PrismLink:
                             raise OSError("unexpected prism capability response")
                         supports_codex = labels == b"OK CODEX"
                     if not supports_codex:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                if state == "NAME ALERT":
+                    if self.name_label_supported is None:
+                        labels = self.exchange(f"{self.key}\tCAPS NAME\n") if supports_count else b"ERR"
+                        if labels not in (b"OK NAME", b"ERR"):
+                            raise OSError("unexpected prism name-alert response")
+                        self.name_label_supported = labels == b"OK NAME"
+                    if not self.name_label_supported:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                        pulses = False
+                if state == "INPUT NEEDED":
+                    if self.input_label_supported is None:
+                        labels = self.exchange(f"{self.key}\tCAPS INPUT\n") if supports_count else b"ERR"
+                        if labels not in (b"OK INPUT", b"ERR"):
+                            raise OSError("unexpected prism input-alert response")
+                        self.input_label_supported = labels == b"OK INPUT"
+                    if not self.input_label_supported:
                         state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
                 if parked and supports_count and supports_badge is None:
                     badge_cap = self.exchange(f"{self.key}\tCAPS BADGE\n")
@@ -222,6 +245,8 @@ class PrismLink:
                 supports_badge = None
                 supports_sleep = None
                 self.idle_sleep_supported = None
+                self.name_label_supported = None
+                self.input_label_supported = None
                 self.status = "Disconnected; retrying"
             self.wake.wait(5)
 

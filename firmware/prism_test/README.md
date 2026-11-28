@@ -22,8 +22,15 @@ interpolation in the preview and on the prism. The 208×208 tiles leave room
 for the status and timer. The device retained a symbol selection across
 restart. The redrawn tiles still need a viewing-distance check.
 
-**Pulse prism on priority alerts** adds a repeated double pulse for the
-simulated name alert and a slower brightness cycle for timer completion.
+The firmware shows **NAME ALERT** for microphone detections and
+**NAME TEST** for visual tests. Older firmware with alert-count support
+shows the pending count for a real name alert.
+
+**INPUT NEEDED** marks a live structured Codex question. It uses the
+attention artwork. **INPUT TEST** remains available for simulated activity.
+
+**Pulse prism on priority alerts** adds a repeated double pulse for
+name alerts and a slower brightness cycle for timer completion.
 The option starts off. Pulses run while the alert is at the front of the
 queue. Acknowledging the alert reveals the next one. Pulses stay at or below
 the current manual or scheduled brightness, including 0%.
@@ -131,10 +138,14 @@ The count includes the current notice, groups repeats, and displays
 `99+ ALERTS` at 100 or more. Older companions and firmware still exchange
 status and timer updates.
 
-AI and name signals are simulations and carry `TEST` labels. If heartbeats
-stop, the prism changes its label to `OFFLINE` after 20 seconds and clears the
-timer and count. Timer and artwork remain independent so attention can be shown
-while the timer continues.
+Keep the companion and prism on a trusted local network. The display link
+sends the pairing key and display state in plaintext. Live alert packets
+carry status and counts without question text, recognized names or audio.
+
+Simulated AI and name signals carry `TEST` labels. If heartbeats stop, the
+prism changes its label to `OFFLINE` after 20 seconds and clears the timer and
+count. Timer and artwork remain independent so attention can be shown while
+the timer continues.
 
 Current firmware labels the local Codex pilot's activity as `CODEX WORKING`,
 `CODEX READY`, or `CODEX INTERRUPTED`. These use the existing status artwork

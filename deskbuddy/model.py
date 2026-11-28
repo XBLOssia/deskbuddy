@@ -32,6 +32,10 @@ class Alert:
     count: int = 1
     session_id: str | None = None
 
+    @property
+    def dismissible(self):
+        return self.kind != "input" or self.simulated
+
 
 @dataclass
 class Attention:
@@ -106,13 +110,22 @@ class Model:
 
     def acknowledge(self, key):
         # Dismissing an input notice never grants approval or changes its session.
+        if any(alert.key == key and not alert.dismissible for alert in self.alerts):
+            return False
+        return self._remove_alert(key)
+
+    def _remove_alert(self, key):
         count = len(self.alerts)
         self.alerts = [a for a in self.alerts if a.key != key]
         return count != len(self.alerts)
 
     def test_name(self):
         self.notify("demo:name", "name", "Someone may be calling you",
-                    "Test name alert. Microphone is off; no audio was captured.", True)
+                    "Test name alert. This notice was triggered from Desk Buddy.", True)
+
+    def heard_name(self):
+        self.notify("live:name", "name", "Someone may be calling you",
+                    "Desk Buddy detected the configured name on the selected microphone.")
 
     def update_session(self, session_id, label, turn, status):
         if status not in SESSION_LABELS:
@@ -149,12 +162,26 @@ class Model:
     def codex_event(self, event, session_id, turn):
         key = f"codex:{session_id}"
         identity = key, turn
+        question_key = f"{key}:question:{turn}"
+        if event == "QuestionOpened":
+            if any(alert.key == question_key for alert in self.alerts):
+                return False
+            self.notify(question_key, "input", "Input needed",
+                        "Answer the pending question in Codex.", session_id=key)
+            return True
+        if event == "QuestionResolved":
+            return self._remove_alert(question_key)
+        if event in ("QuestionsCleared", "SessionEnd"):
+            count = len(self.alerts)
+            self.alerts = [alert for alert in self.alerts if alert.kind != "input" or alert.session_id != key]
+            changed = count != len(self.alerts)
+            if event == "QuestionsCleared":
+                return changed
+            self.closed_codex_sessions.add(key)
+            return self.sessions.pop(key, None) is not None or changed
         if event == "ReplyRead":
             return self.acknowledge(f"{key}:{turn}")
         previous = self.sessions.get(key)
-        if event == "SessionEnd":
-            self.closed_codex_sessions.add(key)
-            return self.sessions.pop(key, None) is not None
         if event == "UserPromptSubmit":
             if identity in self.seen_codex_turns:
                 return False
@@ -190,7 +217,8 @@ class Model:
         values = list(self.sessions.values())
         return (
             sum(s.status == "working" for s in values),
-            sum(s.status in INPUT_STATUSES for s in values),
+            sum(s.status in INPUT_STATUSES for s in values) +
+            sum(a.kind == "input" and not a.simulated for a in self.alerts),
             sum(a.kind == "reply" for a in self.alerts),
         )
 

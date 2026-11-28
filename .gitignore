@@ -2,6 +2,14 @@ __pycache__/
 *.py[cod]
 .local/
 /.codex/hooks.json
+
+# Private runtime settings can also sit next to a custom --state path.
+name-alert.json
+codex-activity.json
+codex-endpoint.json
+prism.json
+brightness_schedule.json
+
 .venv/
 venv/
 .env

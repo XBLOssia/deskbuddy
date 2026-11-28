@@ -80,6 +80,14 @@ void restartIdleTimer(uint32_t now) {
   idleSleepLatched = false;
 }
 
+bool isNameState(const String &value) {
+  return value == "NAME TEST" || value == "NAME ALERT";
+}
+
+bool isInputState(const String &value) {
+  return value == "INPUT TEST" || value == "INPUT NEEDED";
+}
+
 bool writeBacklight(uint8_t percent) {
   if (!brightnessReady || percent > 100) return false;
   if (drivenBrightness == percent) return true;
@@ -112,7 +120,7 @@ void updateDisplayBrightness(unsigned long now) {
   unsigned long elapsed = now - pulseStarted;
   unsigned long period = 4000;
   float depth = .28f;
-  if (state == "NAME TEST") {
+  if (isNameState(state)) {
     // Two smooth dips, then a steady interval.
     elapsed %= 2400;
     if (elapsed >= 1400) {
@@ -216,7 +224,7 @@ void startNetworkTrial(const String& config) {
 }
 
 void drawFooter() {
-  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : state == "INPUT TEST" || state == "NAME TEST" ? TFT_ORANGE : TFT_CYAN;
+  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : isInputState(state) || isNameState(state) ? TFT_ORANGE : TFT_CYAN;
   display.fillRect(0, 208, 240, 32, TFT_BLACK);
   display.setTextColor(color, TFT_BLACK);
   if (pendingAlerts) {
@@ -261,9 +269,9 @@ void drawPet() {
   display.fillScreen(TFT_BLACK);
   if (symbolView && (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING"))
     display.drawPng(symbol_working, sizeof(symbol_working), 16, 0);
-  else if (symbolView && state == "INPUT TEST")
+  else if (symbolView && isInputState(state))
     display.drawPng(symbol_attention, sizeof(symbol_attention), 16, 0);
-  else if (symbolView && state == "NAME TEST")
+  else if (symbolView && isNameState(state))
     display.drawPng(symbol_name, sizeof(symbol_name), 16, 0);
   else if (symbolView && (state == "TIMER DONE" || state == "REPLY TEST" || state == "CODEX READY"))
     display.drawPng(symbol_done, sizeof(symbol_done), 16, 0);
@@ -271,9 +279,9 @@ void drawPet() {
     display.drawPng(symbol_idle, sizeof(symbol_idle), 16, 0);
   else if (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING")
     display.drawJpg(pet_working, sizeof(pet_working), 24, 0);
-  else if (state == "INPUT TEST")
+  else if (isInputState(state))
     display.drawJpg(pet_attention, sizeof(pet_attention), 24, 0);
-  else if (state == "NAME TEST")
+  else if (isNameState(state))
     display.drawJpg(pet_name, sizeof(pet_name), 24, 0);
   else if (state == "TIMER DONE" || state == "REPLY TEST" || state == "CODEX READY")
     display.drawJpg(pet_done, sizeof(pet_done), 24, 0);
@@ -435,6 +443,12 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS CODEX") {
         client.println("OK CODEX"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS NAME") {
+        client.println("OK NAME"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS INPUT") {
+        client.println("OK INPUT"); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.substring(tab + 1) == "CAPS BADGE") {
         client.println("OK V7"); client.stop(); incoming = ""; break;
       }
@@ -451,7 +465,7 @@ void loop() {
       bool sleepProtocol = version == "V8";
       bool badgeProtocol = version == "V7" || sleepProtocol;
       bool countProtocol = version == "V6" || badgeProtocol;
-      bool mayPulse = next == "NAME TEST" || next == "TIMER DONE";
+      bool mayPulse = isNameState(next) || next == "TIMER DONE";
       int t9 = t8 < 0 ? -1 : incoming.indexOf('\t', t8 + 1);
       int t10 = t9 < 0 ? -1 : incoming.indexOf('\t', t9 + 1);
       int t11 = t10 < 0 ? -1 : incoming.indexOf('\t', t10 + 1);
@@ -469,7 +483,7 @@ void loop() {
       bool withView = version == "V4" || pulses || countProtocol;
       String fractionText = (version == "V3" || withView) && t6 > t5 ? incoming.substring(t5 + 1, t6) : incoming.substring(t5 + 1);
       bool allowed = next == "IDLE" || next == "WORKING TEST" || next == "TIMER RUNNING" ||
-                     next == "INPUT TEST" || next == "NAME TEST" || next == "TIMER DONE" || next == "REPLY TEST" ||
+                     isInputState(next) || isNameState(next) || next == "TIMER DONE" || next == "REPLY TEST" ||
                      next == "CODEX WORKING" || next == "CODEX READY" || next == "CODEX INTERRUPTED";
       bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
                         nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
