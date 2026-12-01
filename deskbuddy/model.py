@@ -4,6 +4,8 @@ from dataclasses import asdict, dataclass
 import json
 import math
 from pathlib import Path
+import re
+import secrets
 import time
 
 
@@ -27,6 +29,10 @@ def elapsed_time():
     if hasattr(time, "CLOCK_BOOTTIME"):
         return time.clock_gettime(time.CLOCK_BOOTTIME)
     return time.monotonic()
+
+
+def new_countdown_run():
+    return f"{secrets.randbelow((1 << 64) - 1) + 1:016x}"
 
 
 @dataclass
@@ -84,6 +90,7 @@ class Model:
             timer_clock = elapsed_time if clock is None else clock
         self.timer_clock = timer_clock
         self.timer = Timer()
+        self.countdown_run = None
         self.alerts: list[Alert] = []
         self.sessions: dict[str, Session] = {}
         self.closed_codex_sessions: set[str] = set()
@@ -287,6 +294,8 @@ class Model:
         if not self.timer.running:
             self.timer.anchor = self.timer_clock()
             self.timer.running = True
+            if self.timer.mode == "down":
+                self.countdown_run = new_countdown_run()
 
     def timer_reading(self):
         return self.timer.reading(self.timer_clock())
@@ -298,18 +307,31 @@ class Model:
             self.timer.value = self.timer.reading(now)
             self.timer.anchor = None
             self.timer.running = False
+            self.countdown_run = None
 
     def reset_timer(self):
         t = self.timer
         self.timer = Timer(t.label, t.mode, t.duration, t.duration if t.mode == "down" else 0)
+        self.countdown_run = None
         self.acknowledge("timer:finished")
+
+    def finish_countdown(self, run):
+        t = self.timer
+        if not run or run != self.countdown_run or not t.running or t.mode != "down":
+            return False
+        return self._complete_countdown()
+
+    def _complete_countdown(self):
+        t = self.timer
+        t.value, t.anchor, t.running, t.finished = 0, None, False, True
+        self.countdown_run = None
+        self.notify("timer:finished", "timer", "Time is up", f"{t.label} · timer finished")
+        return True
 
     def tick(self, now=None):
         t = self.timer
         if t.running and t.mode == "down" and t.reading(self.timer_clock() if now is None else now) <= 0:
-            t.value, t.anchor, t.running, t.finished = 0, None, False, True
-            self.notify("timer:finished", "timer", "Time is up", f"{t.label} · timer finished")
-            return True
+            return self._complete_countdown()
         return False
 
     def snapshot(self):
@@ -320,7 +342,7 @@ class Model:
             timer["value"] = self.timer_reading()
             timer["anchor"] = self.clock()
         # Only timer completions persist. Codex and demo activity start fresh.
-        return {"version": 1, "timer": timer,
+        return {"version": 1, "timer": timer, "countdown_run": self.countdown_run,
                 "alerts": [asdict(a) for a in self.alerts if a.kind == "timer" and not a.simulated],
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes}
@@ -353,9 +375,14 @@ class Model:
             raise ValueError("Invalid saved alerts")
         model = cls(clock, timer_clock=timer_clock)
         model.timer = Timer(**t)
+        run = data.get("countdown_run")
+        if run is not None and (not isinstance(run, str) or not re.fullmatch("[0-9a-f]{16}", run) or not int(run, 16)):
+            raise ValueError("Invalid saved countdown identity")
         if model.timer.running:
             elapsed = max(0, model.clock() - anchor)
             model.timer.anchor = model.timer_clock() - elapsed
+            if model.timer.mode == "down":
+                model.countdown_run = run or new_countdown_run()
         for a in alerts:
             # Only actual timer completion notices are persisted in this prototype.
             if (not isinstance(a, dict) or a.get("key") != "timer:finished"

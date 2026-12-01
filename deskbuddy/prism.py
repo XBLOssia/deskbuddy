@@ -7,7 +7,7 @@ import socket
 import threading
 from pathlib import Path
 
-from .model import MAX_IDLE_SLEEP_MINUTES
+from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
 NAME_STATES = {"NAME TEST", "NAME ALERT"}
@@ -63,6 +63,15 @@ def display_snapshot(model, started, attention=None, now=None, *, timer_value=No
     phase = 'F' if timer.finished else ('R' if timer.running else 'P') + timer.mode[0].upper()
     return (state, phase, seconds, fraction, pending, parked)
 
+
+def countdown_snapshot(model):
+    timer = model.timer
+    if model.countdown_run and timer.running and timer.mode == "down":
+        duration = max(1, math.ceil(timer.duration * 1000))
+        return model.countdown_run, timer.anchor + timer.value, duration
+    return None
+
+
 def load_pairing(path):
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -77,6 +86,10 @@ class PrismLink:
     def __init__(self, host, key):
         self.host, self.key = host, key
         self.snapshot = ("IDLE", "N", 0, 0, 0, 0)
+        self.countdown = None
+        self.countdown_supported = None
+        self.armed_countdown = None
+        self.finished_countdown = None
         # None retains compatibility with firmware that only understands V2.
         # A separate manual marker is sent after an explicit schedule disable.
         self.schedule = None
@@ -96,18 +109,36 @@ class PrismLink:
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
-    def set_snapshot(self, snapshot):
+    def set_snapshot(self, snapshot, *, countdown=None):
         if snapshot[0] not in STATES:
             return
         snapshot = tuple(snapshot)
         if len(snapshot) in (4, 5):
             snapshot += (0,) * (6 - len(snapshot))
         with self.lock:
-            changed = snapshot != self.snapshot
+            changed = snapshot != self.snapshot or countdown != self.countdown
             if changed:
                 self.snapshot = snapshot
+                self.countdown = countdown
         if changed:
             self.wake.set()
+
+    def take_finished_countdown(self):
+        with self.lock:
+            run, self.finished_countdown = self.finished_countdown, None
+        return run
+
+    def countdown_status(self):
+        with self.lock:
+            if self.countdown is not None:
+                if self.countdown_supported is False:
+                    return "Offline countdowns require newer prism firmware."
+                if self.armed_countdown == self.countdown[0]:
+                    return "Countdown armed on prism."
+                return "Waiting for the prism to confirm the countdown."
+            if self.armed_countdown and self.snapshot[1] not in ("RD", "F") and self.countdown_supported is not False:
+                return "Waiting for the prism to clear its countdown."
+        return ""
 
     def set_schedule(self, level, slot, *, force_clear=False):
         """Queue scheduled output or explicitly restore manual brightness.
@@ -201,6 +232,16 @@ class PrismLink:
                     pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
                     animate_usage = self.usage_animation and state in EXHAUSTED_STATES
                     idle_minutes = self.idle_sleep_minutes
+                    countdown, armed = self.countdown, self.armed_countdown
+                    timer_pulses = self.alert_pulses
+                if (countdown or armed) and self.countdown_supported is None:
+                    cap = self.exchange(f"{self.key}\tCAPS TIMER\n") if supports_count else b"ERR"
+                    if cap not in (b"OK V9", b"ERR"):
+                        raise OSError("unexpected prism timer capability response")
+                    self.countdown_supported = cap == b"OK V9"
+                    if self.countdown_supported:
+                        supports_badge = supports_sleep = True
+                        self.idle_sleep_supported = True
                 if idle_minutes and supports_sleep is None:
                     if supports_count:
                         sleep_cap = self.exchange(f"{self.key}\tCAPS SLEEP\n")
@@ -262,7 +303,8 @@ class PrismLink:
                 if supports_count or pulses or display_mode is not None:
                     level, slot = schedule if schedule is not None else ('N', 'none')
                     mode = display_mode or 'keep'
-                    version = 'V8' if supports_sleep else 'V7' if supports_badge else 'V6' if supports_count else 'V5' if pulses else 'V4'
+                    version = ('V9' if self.countdown_supported else 'V8' if supports_sleep else 'V7' if supports_badge
+                               else 'V6' if supports_count else 'V5' if pulses else 'V4')
                     fields = f"{level}\t{slot}\t{mode}"
                     if supports_count:
                         fields += f"\t{int(pulses or animate_usage)}\t{pending}"
@@ -271,6 +313,13 @@ class PrismLink:
                     if supports_sleep:
                         # Older V8 firmware starts its timer even with an idle badge.
                         fields += f"\t{0 if pending else idle_minutes}"
+                    if version == 'V9':
+                        if countdown:
+                            run, deadline, duration = countdown
+                            remaining = max(0, min(duration, math.ceil((deadline - elapsed_time()) * 1000)))
+                            fields += f"\t{run}\t{remaining}\t{duration}\t{int(timer_pulses)}"
+                        else:
+                            fields += "\t-\t0\t0\t0"
                 elif schedule is None:
                     version, fields = 'V2', ''
                 else:
@@ -278,8 +327,15 @@ class PrismLink:
                 message = f"{self.key}\t{version}\t{state}\t{phase}\t{seconds}\t{fraction}"
                 if fields:
                     message += f"\t{fields}"
-                if self.exchange(message + "\n") != b"OK":
+                response = self.exchange(message + "\n")
+                completed = version == 'V9' and countdown is not None and response == b"OK DONE"
+                if response != b"OK" and not completed:
                     raise OSError("prism rejected message")
+                if version == 'V9':
+                    with self.lock:
+                        self.armed_countdown = countdown[0] if countdown else None
+                        if completed:
+                            self.finished_countdown = countdown[0]
                 self.status = "Connected"
             except OSError:
                 supports_count = None
@@ -287,6 +343,7 @@ class PrismLink:
                 supports_badge = None
                 supports_sleep = None
                 self.idle_sleep_supported = None
+                self.countdown_supported = None
                 self.name_label_supported = None
                 self.input_label_supported = None
                 self.calendar_label_supported = None

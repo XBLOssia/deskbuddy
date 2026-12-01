@@ -29,7 +29,7 @@ from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, Na
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
-from .prism import PrismLink, display_snapshot, load_pairing
+from .prism import PrismLink, countdown_snapshot, display_snapshot, load_pairing
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
 from .sprites import PetAppearance, PetSpriteSheet, closing_frame
@@ -1092,7 +1092,7 @@ class App:
                                            "up" if self.mode.get() == "Count up" else "down")
             self.model.start_timer()
             self.started = True
-            self.footer.config(text="Time keeps elapsing while closed. Alerts appear when Desk Buddy is open.", fg=MUTED)
+            self.footer.config(text="Timer started.", fg=MUTED)
             self.changed()
         except (ValueError, OverflowError) as exc:
             self.footer.config(text=str(exc), fg=AMBER)
@@ -1435,9 +1435,13 @@ class App:
         mood = self.model.mood(attention)
         if self.prism:
             self.prism.set_usage_animation(not self.model.reduced_motion)
-            self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value))
+            self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value),
+                                    countdown=countdown_snapshot(self.model))
             extra = self.schedule_error or self.schedule_target_text
             lines = [f"Prism: {self.prism.status}"]
+            timer_status = self.prism.countdown_status()
+            if timer_status:
+                lines.append(timer_status)
             if extra:
                 lines.append(extra)
             if self.model.prism_idle_sleep and self.prism.idle_sleep_supported is False:
@@ -1655,7 +1659,8 @@ class App:
                     self.show_main()
                     self.footer.config(text="The Windows tray icon closed.", fg=AMBER)
                     break
-        if self.model.tick():
+        prism_finished = self.prism and self.model.finish_countdown(self.prism.take_finished_countdown())
+        if prism_finished or self.model.tick():
             self.persist()
         if self.activity_receiver:
             for event in self.activity_receiver.drain():

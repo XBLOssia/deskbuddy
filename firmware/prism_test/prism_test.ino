@@ -5,6 +5,7 @@
 #include <math.h>
 #include "pet.h"
 #include "prism_update.h"
+#include "local_countdown.h"
 
 // Display configuration adapted from joebentham/desk-buddy (MIT).
 class PrismDisplay : public lgfx::LGFX_Device {
@@ -58,6 +59,8 @@ bool symbolView = false;
 bool usageAnimation = false;
 uint32_t usageStarted = 0;
 uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
+LocalCountdown countdown;
+uint32_t drawnCountdownSecond = UINT32_MAX;
 
 constexpr uint32_t brightnessDuty(uint8_t percent) {
   uint32_t duty = (uint32_t(percent) * percent * BACKLIGHT_PWM_MAX + 5000) / 10000;
@@ -75,7 +78,7 @@ static_assert(!idleSleepDue(59999, 0, 1) && idleSleepDue(60000, 0, 1) &&
               "Invalid idle sleep timing");
 
 bool isIdleSleeping(uint32_t now) {
-  return state == "IDLE" && pendingAlerts == 0 && idleSleepMinutes &&
+  return !countdown.installed() && state == "IDLE" && pendingAlerts == 0 && idleSleepMinutes &&
          (idleSleepLatched || idleSleepDue(now, idleSince, idleSleepMinutes));
 }
 
@@ -101,6 +104,21 @@ bool isUsageState(const String &value) {
   return isUsageExhausted(value) || value == "CODEX NEAR LIMIT" || value == "USAGE LOW TEST";
 }
 
+bool showLocalCompletion() {
+  return countdown.finished() && !isNameState(state) &&
+         state != "CALENDAR TEST" && state != "CALENDAR EVENT";
+}
+
+String displayedState() {
+  if (showLocalCompletion()) return "TIMER DONE";
+  if (countdown.installed() && state == "OFFLINE") return "TIMER RUNNING";
+  return state;
+}
+
+unsigned int displayedPending() {
+  return min(100u, pendingAlerts + (countdown.finished() && state != "TIMER DONE" ? 1u : 0u));
+}
+
 bool writeBacklight(uint8_t percent) {
   if (!brightnessReady || percent > 100) return false;
   if (drivenBrightness == percent) return true;
@@ -124,13 +142,14 @@ void updateDisplayBrightness(unsigned long now) {
     writeBacklight(0);
     return;
   }
-  if (!alertPulses || actualBrightness == 0 || state == "OFFLINE") {
+  bool localAlert = showLocalCompletion();
+  if (actualBrightness == 0 || !(localAlert ? countdown.pulses() : alertPulses && state != "OFFLINE")) {
     writeBacklight(actualBrightness);
     return;
   }
   if (now - lastPulseUpdate < 20) return;
   lastPulseUpdate = now;
-  unsigned long elapsed = now - pulseStarted;
+  unsigned long elapsed = now - (localAlert ? countdown.finishedAt() : pulseStarted);
   unsigned long period = 4000;
   float depth = .28f;
   if (isNameState(state)) {
@@ -237,33 +256,40 @@ void startNetworkTrial(const String& config) {
 }
 
 void drawFooter() {
-  bool attentionColor = isAttentionState(state) || isNameState(state) || isUsageState(state);
-  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : attentionColor ? TFT_ORANGE : TFT_CYAN;
+  const String shown = displayedState();
+  const unsigned int count = displayedPending();
+  const uint32_t now = millis();
+  const bool local = countdown.installed();
+  const String shownPhase = local ? (countdown.finished() ? "F" : "RD") : phase;
+  const unsigned long shownSeconds = local ? countdown.seconds(now) : seconds;
+  const int shownFraction = local ? countdown.fraction(now) : fraction;
+  drawnCountdownSecond = local ? shownSeconds : UINT32_MAX;
+  bool attentionColor = isAttentionState(shown) || isNameState(shown) || isUsageState(shown);
+  uint16_t color = shown == "OFFLINE" ? TFT_DARKGREY : attentionColor ? TFT_ORANGE : TFT_CYAN;
   display.fillRect(0, 208, 240, 32, TFT_BLACK);
   display.setTextColor(color, TFT_BLACK);
-  if (pendingAlerts) {
+  if (count) {
     display.setTextDatum(middle_left);
-    display.drawString(state, 16, 215, 1);
+    display.drawString(shown, 16, 215, 1);
     display.setTextDatum(middle_right);
     display.setTextColor(TFT_WHITE, TFT_BLACK);
-    String badge = pendingAlerts >= 100 ? "99+ ALERTS" :
-                   pendingAlerts == 1 ? "1 ALERT" : String(pendingAlerts) + " ALERTS";
+    String badge = count >= 100 ? "99+ ALERTS" : count == 1 ? "1 ALERT" : String(count) + " ALERTS";
     display.drawString(badge, 224, 215, 2);
   } else {
     display.setTextDatum(middle_center);
-    display.drawString(state, 120, isUsageState(state) ? 215 : 213, isUsageState(state) ? 2 : 1);
+    display.drawString(shown, 120, isUsageState(shown) ? 215 : 213, isUsageState(shown) ? 2 : 1);
   }
-  if (phase != "N" && state != "OFFLINE") {
+  if (shownPhase != "N" && shown != "OFFLINE") {
     char clock[32];
-    unsigned long h = seconds / 3600, m = (seconds / 60) % 60, s = seconds % 60;
+    unsigned long h = shownSeconds / 3600, m = (shownSeconds / 60) % 60, s = shownSeconds % 60;
     if (h) snprintf(clock, sizeof(clock), "%lu:%02lu:%02lu", h, m, s);
     else snprintf(clock, sizeof(clock), "%02lu:%02lu", m, s);
-    String text = (phase.startsWith("P") ? "PAUSED " : phase == "F" ? "DONE " : "") + String(clock);
+    String text = (shownPhase.startsWith("P") ? "PAUSED " : shownPhase == "F" ? "DONE " : "") + String(clock);
     display.setTextDatum(middle_center);
     display.setTextColor(color, TFT_BLACK);
-    display.drawString(text, 120, pendingAlerts ? 229 : 225, 2);
+    display.drawString(text, 120, count ? 229 : 225, 2);
     display.fillRect(20, 237, 200, 3, TFT_DARKGREY);
-    display.fillRect(20, 237, fraction / 5, 3, color);
+    display.fillRect(20, 237, shownFraction / 5, 3, color);
   }
 }
 
@@ -288,28 +314,29 @@ void drawUsageFrame() {
 }
 
 void drawPet() {
+  const String shown = displayedState();
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
-  if (isUsageExhausted(state)) {
+  if (isUsageExhausted(shown)) {
     if (!symbolView) display.drawJpg(pet_exhausted_base, sizeof(pet_exhausted_base), 24, 0);
     drawUsageFrame();
-  } else if (symbolView && (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING"))
+  } else if (symbolView && (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING"))
     display.drawPng(symbol_working, sizeof(symbol_working), 16, 0);
-  else if (symbolView && isAttentionState(state))
+  else if (symbolView && isAttentionState(shown))
     display.drawPng(symbol_attention, sizeof(symbol_attention), 16, 0);
-  else if (symbolView && isNameState(state))
+  else if (symbolView && isNameState(shown))
     display.drawPng(symbol_name, sizeof(symbol_name), 16, 0);
-  else if (symbolView && (state == "TIMER DONE" || state == "REPLY TEST" || state == "CODEX READY"))
+  else if (symbolView && (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY"))
     display.drawPng(symbol_done, sizeof(symbol_done), 16, 0);
   else if (symbolView)
     display.drawPng(symbol_idle, sizeof(symbol_idle), 16, 0);
-  else if (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING")
+  else if (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING")
     display.drawJpg(pet_working, sizeof(pet_working), 24, 0);
-  else if (isAttentionState(state))
+  else if (isAttentionState(shown))
     display.drawJpg(pet_attention, sizeof(pet_attention), 24, 0);
-  else if (isNameState(state))
+  else if (isNameState(shown))
     display.drawJpg(pet_name, sizeof(pet_name), 24, 0);
-  else if (state == "TIMER DONE" || state == "REPLY TEST" || state == "CODEX READY")
+  else if (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY")
     display.drawJpg(pet_done, sizeof(pet_done), 24, 0);
   else
     display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
@@ -321,6 +348,31 @@ bool digitsOnly(const String& value) {
   if (!value.length() || value.length() > 7) return false;
   for (unsigned i = 0; i < value.length(); i++) if (!isDigit(value[i])) return false;
   return true;
+}
+
+bool countdownMilliseconds(const String &value, uint32_t &out) {
+  if (!value.length() || value.length() > 8) return false;
+  uint32_t result = 0;
+  for (unsigned i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (c < '0' || c > '9') return false;
+    result = result * 10 + c - '0';
+  }
+  if (result > MAX_COUNTDOWN_MS) return false;
+  out = result;
+  return true;
+}
+
+uint64_t countdownIdentity(const String &value) {
+  if (value.length() != 16) return 0;
+  uint64_t result = 0;
+  for (unsigned i = 0; i < value.length(); ++i) {
+    char c = value[i];
+    if (c >= '0' && c <= '9') result = (result << 4) | (c - '0');
+    else if (c >= 'a' && c <= 'f') result = (result << 4) | (c - 'a' + 10);
+    else return 0;
+  }
+  return result;
 }
 
 void handleCommand(const String& line) {
@@ -362,10 +414,11 @@ void handleCommand(const String& line) {
   } else if (line == "VIEW?") {
     Serial.println(String("OK ") + (symbolView ? "symbol" : "character"));
   } else if (line == "PULSE?") {
-    Serial.println(String("OK ") + (alertPulses && state != "OFFLINE" ? state : "STEADY") +
+    bool pulses = showLocalCompletion() ? countdown.pulses() : alertPulses && state != "OFFLINE";
+    Serial.println(String("OK ") + (pulses ? displayedState() : "STEADY") +
                    " " + String(drivenBrightness));
   } else if (line == "ALERTS?") {
-    Serial.println("OK " + String(pendingAlerts));
+    Serial.println("OK " + String(displayedPending()));
   } else if (line == "REPLIES?") {
     Serial.println("OK " + String(parkedReplies));
   } else if (line == "SLEEP?") {
@@ -373,7 +426,10 @@ void handleCommand(const String& line) {
     else Serial.println("OK " + String(idleSleepMinutes) + " " +
                         String(isIdleSleeping(millis()) ? 1 : 0) + " " + String(drivenBrightness));
   } else if (line == "STATE?") {
-    Serial.println("OK " + state);
+    Serial.println("OK " + displayedState());
+  } else if (line == "TIMER?") {
+    Serial.println(String("OK ") + (countdown.finished() ? "DONE" : countdown.installed() ? "ARMED" : "NONE") +
+                   " " + String(countdown.seconds(millis())));
   } else if (line == "USAGE?") {
     Serial.println("OK USAGE " + String(usageFrame) + " " + String(USAGE_FRAME_COUNT));
   } else if (line == "BRSTATE") {
@@ -492,6 +548,9 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS SLEEP") {
         client.println("OK V8"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS TIMER") {
+        client.println("OK V9"); client.stop(); incoming = ""; break;
+      }
       int t2 = incoming.indexOf('\t', tab + 1), t3 = incoming.indexOf('\t', t2 + 1);
       int t4 = incoming.indexOf('\t', t3 + 1), t5 = incoming.indexOf('\t', t4 + 1);
       int t6 = incoming.indexOf('\t', t5 + 1), t7 = incoming.indexOf('\t', t6 + 1);
@@ -499,7 +558,8 @@ void loop() {
       String next = incoming.substring(t2 + 1, t3), nextPhase = incoming.substring(t3 + 1, t4);
       String version = incoming.substring(tab + 1, t2);
       String secondsText = incoming.substring(t4 + 1, t5);
-      bool sleepProtocol = version == "V8";
+      bool localProtocol = version == "V9";
+      bool sleepProtocol = version == "V8" || localProtocol;
       bool badgeProtocol = version == "V7" || sleepProtocol;
       bool countProtocol = version == "V6" || badgeProtocol;
       bool mayPulse = isNameState(next) || next == "TIMER DONE";
@@ -508,15 +568,34 @@ void loop() {
       int t10 = t9 < 0 ? -1 : incoming.indexOf('\t', t9 + 1);
       int t11 = t10 < 0 ? -1 : incoming.indexOf('\t', t10 + 1);
       int t12 = t11 < 0 ? -1 : incoming.indexOf('\t', t11 + 1);
+      int t13 = !localProtocol || t12 < 0 ? -1 : incoming.indexOf('\t', t12 + 1);
+      int t14 = t13 < 0 ? -1 : incoming.indexOf('\t', t13 + 1);
+      int t15 = t14 < 0 ? -1 : incoming.indexOf('\t', t14 + 1);
+      int t16 = t15 < 0 ? -1 : incoming.indexOf('\t', t15 + 1);
       String pulseFlag = countProtocol && t10 > t9 ? incoming.substring(t9 + 1, t10) : "";
       String countText = countProtocol && t10 >= 0 ?
         (badgeProtocol ? incoming.substring(t10 + 1, t11) : incoming.substring(t10 + 1)) : "0";
       String replyText = badgeProtocol && t11 > t10 ?
         (sleepProtocol ? incoming.substring(t11 + 1, t12) : incoming.substring(t11 + 1)) : "0";
-      String sleepText = sleepProtocol && t12 > t11 ? incoming.substring(t12 + 1) : "0";
+      String sleepText = sleepProtocol && t12 > t11 ?
+        (localProtocol ? incoming.substring(t12 + 1, t13) : incoming.substring(t12 + 1)) : "0";
       bool validSleep = sleepProtocol ?
         (t12 > t11 && digitsOnly(sleepText) && sleepText.length() <= 4 &&
          sleepText.toInt() <= MAX_IDLE_SLEEP_MINUTES) : t12 < 0;
+      uint64_t run = 0;
+      uint32_t leftMs = 0, totalMs = 0;
+      bool timerPulses = false, validCountdown = !localProtocol;
+      if (localProtocol && t13 > t12 && t14 > t13 && t15 > t14 && t16 > t15) {
+        const String id = incoming.substring(t13 + 1, t14);
+        const String motion = incoming.substring(t16 + 1);
+        run = countdownIdentity(id);
+        timerPulses = motion == "1";
+        validCountdown = countdownMilliseconds(incoming.substring(t14 + 1, t15), leftMs) &&
+                         countdownMilliseconds(incoming.substring(t15 + 1, t16), totalMs) &&
+                         (nextPhase == "RD" ?
+                          run && totalMs && leftMs <= totalMs && (timerPulses || motion == "0") :
+                          id == "-" && leftMs == 0 && totalMs == 0 && motion == "0");
+      }
       bool pulses = mayPulse && (version == "V5" || pulseFlag == "1");
       // The existing motion bit requests a one-shot animation for this state.
       bool animateUsage = mayAnimate && pulseFlag == "1";
@@ -536,7 +615,7 @@ void loop() {
         t9 < 0;
       if (paired && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
           (version == "V2" || (version == "V3" && t6 > t5 && t7 > t6 && t8 < 0) ||
-           (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) && allowed && validPhase &&
+           (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) && allowed && validPhase && validCountdown &&
           digitsOnly(secondsText) && digitsOnly(fractionText) &&
           secondsText.toInt() <= 3599999 && fractionText.toInt() <= 1000) {
         if (version == "V3" && !setScheduledBrightness(incoming.substring(t6 + 1, t7), incoming.substring(t7 + 1))) {
@@ -559,7 +638,15 @@ void loop() {
         }
         lastMessage = millis();
         bool changed = state != next;
-        if (changed || alertPulses != pulses) pulseStarted = lastMessage;
+        bool localWasVisible = showLocalCompletion();
+        if (changed || alertPulses != pulses)
+          pulseStarted = localWasVisible && next == "TIMER DONE" ? countdown.finishedAt() : lastMessage;
+        if (localProtocol && nextPhase == "RD") {
+          countdown.arm(run, leftMs, totalMs, timerPulses, lastMessage);
+          countdown.advance(lastMessage);
+        } else if (nextPhase != "RD") {
+          countdown.clear();
+        }
         bool usageMotionChanged = usageAnimation != animateUsage;
         if (changed || usageMotionChanged) {
           usageAnimation = animateUsage;
@@ -581,18 +668,19 @@ void loop() {
         state = next; phase = nextPhase; seconds = nextSeconds; fraction = nextFraction;
         pendingAlerts = nextPending;
         parkedReplies = nextReplies;
-        if (changed || viewChanged || usageMotionChanged || (badgeChanged && !parkedReplies)) {
+        if (changed || viewChanged || usageMotionChanged || (badgeChanged && !parkedReplies) ||
+            localWasVisible != showLocalCompletion()) {
           drawPet();
         } else {
           if (badgeChanged) drawReplyBadge();
           drawFooter();
         }
-        client.println("OK");
+        client.println(localProtocol && countdown.finished() ? "OK DONE" : "OK");
       } else client.println("ERR");
       client.stop(); incoming = ""; break;
     }
     if (c != '\r') incoming += c;
-    if (incoming.length() > 160) { client.stop(); incoming = ""; break; }
+    if (incoming.length() > 200) { client.stop(); incoming = ""; break; }
   }
   if (client && millis() - clientStarted > 2000) client.stop();
   if (state != "OFFLINE" && millis() - lastMessage > 20000) {
@@ -604,7 +692,13 @@ void loop() {
     restartIdleTimer(millis());
     drawPet();
   }
-  if (usageAnimation && usageFrame < USAGE_FRAME_COUNT - 1) {
+  const uint32_t now = millis();
+  if (countdown.advance(now)) {
+    drawPet();
+  } else if (countdown.installed() && !countdown.finished() && countdown.seconds(now) != drawnCountdownSecond) {
+    drawFooter();
+  }
+  if (usageAnimation && !showLocalCompletion() && usageFrame < USAGE_FRAME_COUNT - 1) {
     uint32_t elapsed = millis() - usageStarted;
     uint8_t nextFrame = usageFrame;
     while (nextFrame < USAGE_FRAME_COUNT - 1 && elapsed >= USAGE_FRAME_ENDS[nextFrame]) ++nextFrame;

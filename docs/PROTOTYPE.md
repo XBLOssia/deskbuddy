@@ -33,6 +33,15 @@ the queue until resolved. Live requests are handled in the originating client.
 clears simulated AI, name and calendar activity, leaving a real timer and its
 notices intact. Repeated name tests coalesce into one notice with a count.
 
+An updated prism can finish a countdown independently. Wait for **Countdown
+armed on prism** before closing Desk Buddy or taking the PC offline. The
+powered prism keeps counting and shows **TIMER DONE** at the deadline. On
+reconnect, the desktop and prism agree on a single completion. Pause and Reset
+take effect on the prism when it receives them, and Desk Buddy shows a pending
+clear while it waits. The countdown stays in the prism's memory while it has
+power. After a prism restart, Desk Buddy sends the running timer again when
+the connection returns.
+
 Finished replies get 15 seconds in the foreground from arrival. The newest
 reply takes precedence if several arrive close together. After that window an
 unread reply appears in the green square at the upper right of the buddy and
@@ -318,4 +327,12 @@ Automated checks cover timer pause/resume, overdue recovery, count-up, persisten
 
 The main window switches to one column at narrow widths. Use **View** (**Alt+V**) to jump to the timer, alerts, buddy and prism controls, or test signals. **F11** maximizes or restores either companion window. The main and floating windows, brightness schedule and USB setup can scroll with the mouse wheel, scrollbar clicks, or **Page Up/Down**. **Tab** and **Shift+Tab** scroll focused controls into view. On Windows, **Alt+Space** opens the system menu for keyboard window movement and sizing.
 
-Screen-reader behavior, mixed-DPI/multi-monitor placement, actual OS sleep/wake, and extended physical-hardware behavior remain unverified. Restart and sleep time jumps were covered in model tests; those do not replace OS or device checks.
+A live Windows check produced one timer alert after sleeping past the deadline.
+The same round verified prism power-cycle reconnect with the latest state,
+tray launch at Windows sign-in, and the prism's **CALENDAR TEST** label and
+acknowledgment. In a separate live test, the powered prism finished a
+32-second countdown after Desk Buddy had closed and the heartbeat had expired.
+Reopening Desk Buddy showed one **Time is up** alert, and the count stayed at
+one on both displays after another heartbeat. Screen-reader behavior,
+mixed-DPI/multi-monitor placement, and extended physical-hardware use remain
+open.

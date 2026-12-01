@@ -177,6 +177,47 @@ class PrismTest(unittest.TestCase):
         model.acknowledge('demo:name')
         self.assertEqual(display_snapshot(model, True), ('INPUT TEST', 'PD', 45, 750, 1, 0))
 
+    def test_countdown_negotiates_v9_and_reconciles_the_same_run(self):
+        for version, capability in (("V9", b"OK V9"), ("V6", b"ERR")):
+            sent = queue.Queue()
+
+            def exchange(link, message):
+                sent.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS TIMER\n"):
+                    return capability
+                if "\tV9\tTIMER RUNNING\tRD\t" in message:
+                    return b"OK DONE"
+                return b"OK"
+
+            with self.subTest(version=version), patch.object(PrismLink, "exchange", exchange), \
+                    patch("deskbuddy.prism.elapsed_time", return_value=140.0):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                run = "c" * 16
+                try:
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                    link.set_snapshot(("TIMER RUNNING", "RD", 30, 500, 0, 0),
+                                      countdown=(run, 160.5, 60_000))
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS TIMER\n"))
+                    start = sent.get(timeout=2)
+                    self.assertIn(f"\t{version}\tTIMER RUNNING\tRD\t", start)
+                    if version == "V9":
+                        self.assertTrue(start.endswith(f"\t{run}\t20500\t60000\t0\n"))
+                        link.set_snapshot(("TIMER DONE", "F", 0, 0, 1, 0))
+                        final = sent.get(timeout=2)
+                        self.assertIn("\tV9\tTIMER DONE\tF\t", final)
+                        self.assertTrue(final.endswith("\t-\t0\t0\t0\n"))
+                        self.assertEqual(link.take_finished_countdown(), run)
+                        self.assertIsNone(link.take_finished_countdown())
+                    else:
+                        self.assertNotIn(run, start)
+                        self.assertIn("newer prism firmware", link.countdown_status())
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
     def test_countup_and_finished_snapshots(self):
         now = [20.0]
         model = Model(clock=lambda: now[0])

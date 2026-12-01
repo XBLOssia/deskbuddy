@@ -220,6 +220,32 @@ class ModelTests(unittest.TestCase):
             self.assertEqual([a.kind for a in restored.alerts], ["timer"])
             self.assertEqual(restored.sessions, {})
 
+    def test_prism_completion_is_for_one_persisted_countdown_run(self):
+        self.start()
+        initial_run = self.model.countdown_run
+        restored = Model.restore(self.model.snapshot(), self.clock)
+        self.assertEqual(restored.countdown_run, initial_run)
+        self.assertTrue(restored.finish_countdown(initial_run))
+        self.assertFalse(restored.finish_countdown(initial_run))
+        self.assertFalse(restored.tick())
+        self.assertEqual([(notice.key, notice.count) for notice in restored.alerts], [("timer:finished", 1)])
+
+        self.model.pause_timer()
+        self.model.start_timer()
+        self.assertNotEqual(self.model.countdown_run, initial_run)
+        self.assertFalse(self.model.finish_countdown(initial_run))
+        self.assertTrue(self.model.timer.running)
+        self.model.reset_timer()
+        self.assertIsNone(self.model.countdown_run)
+
+    def test_old_running_countdown_gains_an_identity(self):
+        self.start()
+        previous = self.model.snapshot()
+        del previous["countdown_run"]
+        restored = Model.restore(previous, self.clock)
+        self.assertRegex(restored.countdown_run, r"^[0-9a-f]{16}$")
+        self.assertEqual(restored.timer_reading(), self.model.timer_reading())
+
     def test_restart_uses_the_checkpoint_after_a_wall_clock_change(self):
         elapsed = Clock()
         self.model = Model(self.clock, timer_clock=elapsed)

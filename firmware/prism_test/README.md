@@ -163,9 +163,19 @@ sends the pairing key and display state in plaintext. Live alert packets
 carry status and counts without question text, recognized names or audio.
 
 Simulated AI and name signals carry `TEST` labels. If heartbeats stop, the
-prism changes its label to `OFFLINE` after 20 seconds and clears the timer and
-count. Timer and artwork remain independent so attention can be shown while
-the timer continues.
+prism clears the desktop's alerts and switches to `OFFLINE` after 20 seconds.
+An armed countdown continues on the powered prism, with `TIMER RUNNING` while
+it counts and `TIMER DONE` at expiry. It keeps the completion until the desktop
+reconnects and takes over the alert. The countdown stays in memory. After a
+prism restart, the desktop sends it again on reconnect.
+
+Firmware that replies `OK V9` to `CAPS TIMER` accepts V8 snapshots with four
+additional fields in V9. These carry the countdown run ID, remaining
+milliseconds, total milliseconds, and timer pulse setting. Repeated snapshots
+of the same run can shorten the local deadline as time passes. A snapshot for
+a finished, paused, reset, or count-up timer clears the local countdown.
+`OK DONE` on a running-countdown snapshot reports that same run's completion
+to the desktop. USB `TIMER?` reports `ARMED`, `DONE`, or `NONE` and seconds.
 
 Current firmware labels the local Codex pilot's activity as `CODEX WORKING`,
 `CODEX READY`, or `CODEX INTERRUPTED`. These use the existing status artwork
