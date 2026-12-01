@@ -210,15 +210,19 @@ The app keeps the current result in memory and sends only the usage state to
 the paired prism. The read uses its own short-lived connection and works
 without the experimental shared approval setup.
 
-Click **Cycle usage test** to show the warning, show the closing animation,
-then return to live usage. Diogenes ducks inside his pot and hangs a
-**Be back later** sign, which also appears in the square symbol view.
-The desktop and floating views show the warning
-alongside other status text. On updated prism firmware the warning can use the
-status label when no Codex work or alert is in front. Existing foreground
-alerts still take priority over the closed state. **Gentle animation** plays
-the closing motion once. With that setting off, the display shows the final
-pose immediately.
+Click **Cycle usage test** to step through the warning, closure, recovery,
+and live usage. When usage runs out, Diogenes ducks inside the red Idle or
+Working pot and hangs a **Be back later** sign. The square symbol view closes
+with the matching red artwork. When Codex confirms usage is available again,
+the blue recovery sequence takes the sign down and brings Diogenes back out.
+During the warning, Idle shows a red Greek-key spiral and Working shows its red
+connected bands. Diogenes's pot uses the red versions of its corresponding
+motifs. To preview red Working art, select **Working** while the usage test
+shows the warning. The desktop and floating views show the remaining usage
+alongside other status text, and updated prism firmware shows the red artwork
+with a low-usage label. Foreground alerts take priority over the usage states.
+**Gentle animation** plays closure and recovery once per transition. With
+that setting off, the display shows the final pose immediately.
 
 ## Windows tray
 
@@ -333,6 +337,10 @@ tray launch at Windows sign-in, and the prism's **CALENDAR TEST** label and
 acknowledgment. In a separate live test, the powered prism finished a
 32-second countdown after Desk Buddy had closed and the heartbeat had expired.
 Reopening Desk Buddy showed one **Time is up** alert, and the count stayed at
-one on both displays after another heartbeat. Screen-reader behavior,
+one on both displays after another heartbeat. The low-usage test drew red
+Idle and Working artwork in both prism views. After a Wi-Fi firmware update,
+the prism's display-driver diagnostics confirmed all 17 frames of each red
+Idle and Working closure, the held sign, and all 17 frames of the blue recovery
+in reverse in both views. Screen-reader behavior,
 mixed-DPI/multi-monitor placement, and extended physical-hardware use remain
 open.

@@ -159,6 +159,62 @@ class PrismTest(unittest.TestCase):
                     link.close()
                     link.thread.join(timeout=2)
 
+    def test_low_working_artwork_uses_the_capability_and_keeps_working_on_older_firmware(self):
+        for capability, state in ((b"OK LOW", "WORKING / USAGE LOW"), (b"ERR", "CODEX WORKING")):
+            sent = queue.Queue()
+
+            def exchange(link, message):
+                sent.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS LOW\n"):
+                    return capability
+                if message.endswith("\tCAPS CODEX\n"):
+                    return b"OK CODEX"
+                return b"OK"
+
+            with self.subTest(capability=capability), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                    link.set_snapshot(("WORKING / USAGE LOW", "N", 0, 0, 0, 0))
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS LOW\n"))
+                    if capability == b"ERR":
+                        self.assertTrue(sent.get(timeout=2).endswith("\tCAPS CODEX\n"))
+                    self.assertIn(f"\tV6\t{state}\t", sent.get(timeout=2))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
+    def test_recovery_animation_falls_back_to_idle_on_older_prisms(self):
+        for capability, state in ((b"OK RECOVERY", "RECOVERY TEST"), (b"ERR", "IDLE")):
+            sent = queue.Queue()
+
+            def exchange(link, message):
+                sent.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS RECOVERY\n"):
+                    return capability
+                return b"OK"
+
+            with self.subTest(capability=capability), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                    with link.lock:
+                        link.usage_animation = True
+                    link.set_snapshot(("RECOVERY TEST", "N", 0, 0, 0, 0))
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS RECOVERY\n"))
+                    message = sent.get(timeout=2)
+                    self.assertIn(f"\tV6\t{state}\t", message)
+                    self.assertTrue(message.endswith("\t1\t0\n" if state == "RECOVERY TEST" else "\t0\t0\n"))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
     def test_timer_snapshot_survives_overlapping_attention(self):
         now = [100.0]
         model = Model(clock=lambda: now[0])

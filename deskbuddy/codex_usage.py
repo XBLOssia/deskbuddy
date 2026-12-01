@@ -12,6 +12,7 @@ from .codex_approvals import codex_cli
 
 WARNING_PERCENT = 90
 POLL_SECONDS = 120
+RECOVERY_SECONDS = 2.3
 HARD_LIMITS = {
     "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
     "workspace_owner_usage_limit_reached", "workspace_member_usage_limit_reached",
@@ -24,6 +25,7 @@ class UsageReading:
     remaining: int | None = None
     credits_available: bool = False
     simulated: bool = False
+    available: bool = False
 
     @property
     def label(self):
@@ -43,6 +45,26 @@ class UsageReading:
         if self.level == "near":
             return "USAGE LOW TEST" if self.simulated else "CODEX NEAR LIMIT"
         return None
+
+
+class UsageTransition:
+    """Keep one closing pose per block and play recovery after a positive reading."""
+
+    def __init__(self):
+        self.closed_working = None
+        self.recovery_until = 0.0
+
+    def observe(self, reading, working, now):
+        if reading is None:
+            return False
+        if reading.level == "exhausted":
+            if self.closed_working is None:
+                self.closed_working = working
+            self.recovery_until = 0.0
+        elif reading.available and self.closed_working is not None:
+            self.closed_working = None
+            self.recovery_until = now + RECOVERY_SECONDS
+        return reading.available and now < self.recovery_until
 
 
 def parse_usage(result, *, now=None):
@@ -77,9 +99,9 @@ def parse_usage(result, *, now=None):
     )):
         return UsageReading("exhausted")
     if percentages and max(percentages) >= WARNING_PERCENT:
-        return UsageReading("near", 100 - max(percentages), usable_credits)
+        return UsageReading("near", 100 - max(percentages), usable_credits, available=allowance is True)
     if percentages or allowance is True:
-        return UsageReading("ok")
+        return UsageReading("ok", available=allowance is True)
     return None
 
 

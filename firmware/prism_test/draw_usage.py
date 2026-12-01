@@ -121,7 +121,7 @@ def left_edge(y, oval):
     return cx - rx * sqrt(max(0, 1 - ((y - cy) / ry) ** 2))
 
 
-def round_base(original):
+def round_base(original, rim=(228, 221, 211)):
     """Preserve the glazed body and Greek key while changing the front profile."""
     ceramic = Image.new("RGBA", HI)
     take = original.load()
@@ -190,7 +190,7 @@ def round_base(original):
                 grain += 3.0 * sin(y * .72 + 0.47 * x) * sin(y * 1.85 - x * .39)
                 warmth = 3 * sin(x * .23 + y * .13)
                 tone = diffuse + bevel + grain
-                color = (228 + tone, 221 + tone - warmth, 211 + tone - warmth)
+                color = (rim[0] + tone, rim[1] + tone - warmth, rim[2] + tone - warmth)
             put[col, row] = tuple(max(0, min(255, round(c))) for c in color) + (255,)
     return ceramic, mouth
 
@@ -289,11 +289,7 @@ def sign_frame(base, hook, angle, hand=None, fastened=False):
     return frame
 
 
-def character_frames():
-    source = Image.open(SOURCE).convert("RGBA").resize(HI, SQ)
-    base, opening = round_base(source)
-    actor = source.copy()
-    actor.putalpha(face_mask())
+def portrait_frames(base, actor, opening):
     frames = [retreat(base, actor, opening, scale, center, shade)
               for scale, center, shade in [
                   (1.07, (134, 124), 0), (.91, (122, 120), .08), (.73, (107, 119), .21),
@@ -307,6 +303,23 @@ def character_frames():
     frames.append(sign_frame(base, hook, 0, ((113, 78), True), fastened=True))
     frames.extend(sign_frame(base, hook, angle, fastened=True) for angle in (-7, -8, -4, 2, 4, 2, 0))
     return [frame.resize(SIZE, SQ) for frame in frames]
+
+
+def character_art():
+    with Image.open(SOURCE) as original:
+        source = original.convert("RGBA").resize(HI, SQ)
+    blue_base, opening = round_base(source)
+    actor = source.copy()
+    actor.putalpha(face_mask())
+    art = {"exhausted": portrait_frames(blue_base, actor, opening)}
+    for activity in ("idle", "working"):
+        with Image.open(PET / "skins" / f"low_{activity}.png") as strip:
+            portrait = strip.crop((0, 0, *SIZE)).convert("RGBA").resize(HI, SQ)
+        rim = (99, 134, 170) if activity == "working" else (228, 221, 211)
+        base, opening = round_base(portrait, rim)
+        art[f"exhausted_{activity}"] = portrait_frames(base, actor, opening)
+    motion = portrait_frames(Image.new("RGBA", HI), actor, opening)
+    return art, motion
 
 
 GLYPHS = {
@@ -349,15 +362,15 @@ def symbol_sign(base, hook, angle):
     return frame
 
 
-def symbol_frames():
-    idle = draw_tile("idle")
-    empty = tile_base("idle")
+def symbol_frames(activity="idle", *, low_usage=False):
+    motif = draw_tile(activity, low_usage=low_usage)
+    empty = tile_base(activity)
     draw = ImageDraw.Draw(empty)
     draw.polygon([(11, 7), (40, 7), (44, 11), (44, 40), (40, 44),
-                  (11, 44), (7, 40), (7, 11)], fill="#755d58")
+                  (11, 44), (7, 40), (7, 11)], fill="#963346" if low_usage else "#755d58")
     draw.polygon([(12, 9), (39, 9), (42, 12), (42, 39), (39, 42),
                   (12, 42), (9, 39), (9, 12)], fill="#241d27")
-    frames = [Image.blend(idle, empty, depth) for depth in (0, .21, .42, .63, .84, 1)]
+    frames = [Image.blend(motif, empty, depth) for depth in (0, .21, .42, .63, .84, 1)]
     for hook, angle in (((21, 17), 11), ((23, 12), 7), ((26, 8), 5), ((26, 8), 0)):
         frames.append(symbol_sign(empty, hook, angle))
     frames.extend(symbol_sign(empty, (26, 8), angle) for angle in (-7, -8, -4, 2, 4, 2, 0))
@@ -373,8 +386,12 @@ def save_strip(frames, path):
 
 
 if __name__ == "__main__":
-    pets, symbols = character_frames(), symbol_frames()
-    if len(pets) != len(symbols) or len(pets) != len(exhausted_frame_ms()) + 1:
-        raise ValueError("Closing artwork and frame timing do not match.")
-    save_strip(pets, PET / "skins" / "exhausted.png")
-    save_strip(symbols, PET / "symbols" / "exhausted.png")
+    portraits, motion = character_art()
+    save_strip(motion, PET / "skins" / "usage_motion.png")
+    for name, frames in portraits.items():
+        symbols = (symbol_frames() if name == "exhausted"
+                   else symbol_frames(name.removeprefix("exhausted_"), low_usage=True))
+        if len(frames) != len(symbols) or len(frames) != len(exhausted_frame_ms()) + 1:
+            raise ValueError("Closing artwork and frame timing do not match.")
+        save_strip(frames, PET / "skins" / f"{name}.png")
+        save_strip(symbols, PET / "symbols" / f"{name}.png")

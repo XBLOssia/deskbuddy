@@ -23,7 +23,7 @@ from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, sa
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
-from .codex_usage import UsageMonitor, UsageReading
+from .codex_usage import UsageMonitor, UsageReading, UsageTransition
 from .google_calendar import GoogleCalendarSync
 from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
 from .pet_library import PetLibrary
@@ -33,7 +33,7 @@ from .prism import PrismLink, countdown_snapshot, display_snapshot, load_pairing
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
 from .sprites import PetAppearance, PetSpriteSheet, closing_frame
-from .symbols import draw_symbol, exhausted_frame_ms
+from .symbols import draw_symbol, exhausted_frame_ms, recovery_frame_ms
 from .startup import set_startup_enabled, startup_enabled
 from .tray import TrayNotReadyError, WindowsTray, load_tray_tools
 from .window_layout import ScrollPane, fit_window, maximize_or_restore
@@ -129,8 +129,8 @@ class Buddy(tk.Canvas):
         self.symbol_view = False
         self.last_mood = None
         self.animation_start = 0
-        self.animated_closing = False
-        self.closing_in_motion = False
+        self.animated_usage = False
+        self.usage_in_motion = False
 
     def draw_reply_badge(self, count):
         if not count:
@@ -141,46 +141,64 @@ class Buddy(tk.Canvas):
             self.create_text(px(219), px(21), text=str(count) if count < 100 else "99+",
                              font=(FONT, 11, "bold"), fill=BG, tags="finished_replies")
 
-    def draw(self, mood, animate=False):
+    def draw(self, mood, animate=False, *, low_usage=False, closed_working=False):
         self.delete("all")
-        animated_closing = animate and mood == "exhausted"
-        if self.last_mood != mood or (animated_closing and not self.animated_closing):
+        usage_scene = mood in ("exhausted", "recovery")
+        recovering = mood == "recovery"
+        animated_usage = animate and usage_scene
+        if self.last_mood != mood or (animated_usage and not self.animated_usage):
             self.animation_start = time.monotonic()
             self.last_mood = mood
-        self.animated_closing = animated_closing
-        self.closing_in_motion = False
+        self.animated_usage = animated_usage
+        self.usage_in_motion = False
         elapsed = time.monotonic() - self.animation_start
         tick = int(elapsed * 6)
+        look = f"low_{mood}" if low_usage and mood in ("idle", "working") else mood
+        if usage_scene:
+            look = "exhausted" if recovering else ("exhausted_working" if closed_working else "exhausted_idle")
         if self.symbol_view:
             frame = 0
-            if mood == "exhausted":
+            if usage_scene:
                 frame_ms = exhausted_frame_ms()
+                if recovering:
+                    frame_ms = recovery_frame_ms(frame_ms)
                 frame = closing_frame(elapsed, len(frame_ms) + 1, frame_ms) if animate else len(frame_ms)
-                self.closing_in_motion = animate and frame < len(frame_ms)
-            draw_symbol(self, mood, size=px(240), frame=frame)
+                self.usage_in_motion = animate and frame < len(frame_ms)
+                if recovering:
+                    frame = len(frame_ms) - frame
+            draw_symbol(self, look, size=px(240), frame=frame)
             return
         sign_step = closing_frame(elapsed, 6) if animate else 5
         if self.pet is not None:
-            custom_skin = isinstance(self.pet, PetAppearance) and mood in self.pet.skins
+            if usage_scene and isinstance(self.pet, PetAppearance) and look not in self.pet.skins:
+                look = "exhausted"
+            custom_skin = isinstance(self.pet, PetAppearance) and look in self.pet.skins
             needs_sign = mood == "exhausted" and not custom_skin
-            frames = self.pet.frames("idle" if needs_sign else mood, px(216))
-            if mood == "exhausted":
-                frame_ms = self.pet.exhausted_frame_ms if custom_skin else ()
-                frame = 0 if needs_sign else closing_frame(elapsed, len(frames), frame_ms) if animate else len(frames) - 1
-                self.closing_in_motion = animate and (sign_step < 5 if needs_sign else frame < len(frames) - 1)
+            frames = self.pet.frames(look if custom_skin else ("idle" if usage_scene else mood), px(216))
+            if usage_scene and custom_skin:
+                frame_ms = self.pet.exhausted_frame_ms
+                if recovering:
+                    frame_ms = recovery_frame_ms(frame_ms)
+                frame = closing_frame(elapsed, len(frames), frame_ms) if animate else len(frames) - 1
+                self.usage_in_motion = animate and frame < len(frames) - 1
+                if recovering:
+                    frame = len(frames) - 1 - frame
+            elif needs_sign:
+                frame = 0
+                self.usage_in_motion = animate and sign_step < 5
             else:
                 frame = tick % len(frames) if animate else 0
             self.create_image(px(120), px(120), image=frames[frame])
             # Status decoration belongs to this app, not to the pet's skin/face.
             tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
-                    "name": PINK, "done": MINT, "exhausted": AMBER}[mood]
+                    "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
             self.create_rectangle(px(3), px(3), px(237), px(237), outline=tint, width=px(2))
             if needs_sign:
                 self.draw_closed_sign(sign_step)
             return
         offset = math.sin(time.monotonic() * 1.8) * 3 if animate and mood != "exhausted" else 0
         tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
-                "name": PINK, "done": MINT, "exhausted": AMBER}[mood]
+                "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
         self.create_oval(36, 33, 204, 201, outline="#264249", width=1)
         self.create_oval(61, 190, 179, 204, fill="#09151c", outline="")
         self.create_line(79, 160 + offset, 67, 185 + offset, fill=tint, width=10, capstyle="round")
@@ -219,7 +237,7 @@ class Buddy(tk.Canvas):
                 if "width" in self.itemconfigure(item) and self.type(item) != "text":
                     self.itemconfigure(item, width=px(float(self.itemcget(item, "width"))))
         if mood == "exhausted":
-            self.closing_in_motion = animate and sign_step < 5
+            self.usage_in_motion = animate and sign_step < 5
             self.draw_closed_sign(sign_step)
 
     def draw_closed_sign(self, step):
@@ -282,6 +300,8 @@ class App:
         self.approval_observer = None
         self.usage_monitor = None
         self.usage_preview = None
+        self.live_usage_transition = UsageTransition()
+        self.test_usage_transition = UsageTransition()
         self.activity_seen = False
         self.activity_error = ""
         self.activity_storage_ok = True
@@ -1248,6 +1268,7 @@ class App:
 
     def clear_simulations(self):
         self.usage_preview = None
+        self.test_usage_transition = UsageTransition()
         self.model.clear_simulations()
         self.changed()
 
@@ -1256,8 +1277,11 @@ class App:
             self.usage_preview = UsageReading("near", remaining=8, simulated=True)
         elif self.usage_preview.level == "near":
             self.usage_preview = UsageReading("exhausted", simulated=True)
+        elif self.usage_preview.level == "exhausted":
+            self.usage_preview = UsageReading("ok", simulated=True, available=True)
         else:
             self.usage_preview = None
+            self.test_usage_transition = UsageTransition()
         self.render()
 
     def change_motion(self):
@@ -1410,7 +1434,15 @@ class App:
         self.render()
 
     def render(self):
-        self.model.codex_usage = self.usage_preview or (self.usage_monitor.reading if self.usage_monitor else None)
+        live = self.usage_monitor.reading if self.usage_monitor else None
+        now = self.model.timer_clock()
+        working = bool(self.model.counts()[0] or self.model.timer.running)
+        recovering = self.live_usage_transition.observe(live, working, now)
+        usage_transition = self.live_usage_transition if self.usage_preview is None else self.test_usage_transition
+        self.model.codex_usage = live if self.usage_preview is None else self.usage_preview
+        self.model.usage_recovering = recovering if self.usage_preview is None else usage_transition.observe(
+            self.usage_preview, working, now)
+        self.model.usage_closed_working = bool(usage_transition.closed_working)
         t = self.model.timer
         attention = self.model.attention()
         value = self.model.timer_reading()
@@ -1433,6 +1465,7 @@ class App:
             widget.config(state="disabled" if self.started else "normal", disabledbackground=CARD, disabledforeground=MUTED)
         self.mode_select.config(state="disabled" if self.started else "readonly")
         mood = self.model.mood(attention)
+        low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
         if self.prism:
             self.prism.set_usage_animation(not self.model.reduced_motion)
             self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value),
@@ -1454,6 +1487,8 @@ class App:
                 lines.append("Calendar labels require newer prism firmware.")
             if self.model.codex_usage and self.model.codex_usage.label and self.prism.usage_label_supported is False:
                 lines.append("Codex usage labels require newer prism firmware.")
+            if low_usage and self.prism.low_usage_supported is False:
+                lines.append("Red usage artwork requires newer prism firmware.")
             self.prism_status.config(text="\n".join(lines))
         else:
             self.prism_status.config(text="Prism: not paired" + (f"\n{self.schedule_error}" if self.schedule_error else ''))
@@ -1516,11 +1551,13 @@ class App:
                 self.queue_label.config(text=breakdown)
                 self.ack_button.config(state="disabled", text="Got it")
             self.last_render = signature
-        self.buddy.draw(mood, not self.model.reduced_motion)
+        self.buddy.draw(mood, not self.model.reduced_motion, low_usage=low_usage,
+                        closed_working=self.model.usage_closed_working)
         self.buddy.draw_reply_badge(len(parked))
         self.sync_alert_queue(attention)
         if self.compact is not None:
-            self.compact_buddy.draw(mood, not self.model.reduced_motion)
+            self.compact_buddy.draw(mood, not self.model.reduced_motion, low_usage=low_usage,
+                                    closed_working=self.model.usage_closed_working)
             self.compact_buddy.draw_reply_badge(len(parked))
             self.compact_status.config(text=status + repeats, fg=AMBER if usage == status else TEXT)
             self.compact_clock.config(text=f"{clock_text(shown)}  ·  {self.task.get() if not self.started else t.label}")
@@ -1673,8 +1710,8 @@ class App:
                 self.model.notify(f"calendar:{event.key}", "calendar", "Calendar event", event.title)
         self.update_brightness_schedule()
         self.render()
-        closing = self.buddy.closing_in_motion or (self.compact is not None and self.compact_buddy.closing_in_motion)
-        self.root.after(35 if closing else 200, self.refresh)
+        moving = self.buddy.usage_in_motion or (self.compact is not None and self.compact_buddy.usage_in_motion)
+        self.root.after(35 if moving else 200, self.refresh)
 
     def close(self):
         self.model.tick()

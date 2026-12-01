@@ -12,8 +12,13 @@ from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
 NAME_STATES = {"NAME TEST", "NAME ALERT"}
 CALENDAR_STATES = {"CALENDAR TEST", "CALENDAR EVENT"}
-EXHAUSTED_STATES = {"CODEX OUT OF USAGE", "USAGE OUT TEST"}
-USAGE_STATES = EXHAUSTED_STATES | {"CODEX NEAR LIMIT", "USAGE LOW TEST"}
+OUT_WORK_FALLBACK = {"WORKING / USAGE OUT": "CODEX OUT OF USAGE", "WORKING / OUT TEST": "USAGE OUT TEST"}
+EXHAUSTED_STATES = {"CODEX OUT OF USAGE", "USAGE OUT TEST"} | OUT_WORK_FALLBACK.keys()
+RECOVERY_STATES = {"USAGE RESTORED", "RECOVERY TEST"}
+USAGE_MOTION_STATES = EXHAUSTED_STATES | RECOVERY_STATES
+LOW_WORK_FALLBACK = {"WORKING / USAGE LOW": "CODEX WORKING", "WORKING / LOW TEST": "WORKING TEST"}
+LOW_USAGE_STATES = {"CODEX NEAR LIMIT", "USAGE LOW TEST"} | LOW_WORK_FALLBACK.keys()
+USAGE_STATES = USAGE_MOTION_STATES | LOW_USAGE_STATES
 STATES = ({"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"}
           | CODEX_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES)
 MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
@@ -36,8 +41,16 @@ def display_state(model, attention=None):
         return "INPUT TEST"
     usage = model.codex_usage
     if usage and usage.level == "exhausted":
+        if model.usage_closed_working:
+            return "WORKING / OUT TEST" if usage.simulated else "WORKING / USAGE OUT"
         return usage.prism_label
-    if any(s.status == "working" and not s.simulated for s in model.sessions.values()):
+    if model.usage_recovering:
+        return "RECOVERY TEST" if usage and usage.simulated else "USAGE RESTORED"
+    live_working = any(s.status == "working" and not s.simulated for s in model.sessions.values())
+    if usage and usage.level == "near" and (working or model.timer.running):
+        simulated = usage.simulated or (working and not live_working)
+        return "WORKING / LOW TEST" if simulated else "WORKING / USAGE LOW"
+    if live_working:
         return "CODEX WORKING"
     if working:
         return "WORKING TEST"
@@ -102,6 +115,8 @@ class PrismLink:
         self.input_label_supported = None
         self.calendar_label_supported = None
         self.usage_label_supported = None
+        self.low_usage_supported = None
+        self.usage_recovery_supported = None
         self.lock = threading.Lock()
         self.status = "Connecting"
         self.stop_event = threading.Event()
@@ -230,7 +245,7 @@ class PrismLink:
                     schedule = self.schedule
                     display_mode = self.display_mode
                     pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
-                    animate_usage = self.usage_animation and state in EXHAUSTED_STATES
+                    animate_usage = self.usage_animation and state in USAGE_MOTION_STATES
                     idle_minutes = self.idle_sleep_minutes
                     countdown, armed = self.countdown, self.armed_countdown
                     timer_pulses = self.alert_pulses
@@ -253,6 +268,16 @@ class PrismLink:
                     self.idle_sleep_supported = supports_sleep
                     if supports_sleep:
                         supports_badge = True
+                if state in LOW_USAGE_STATES:
+                    if self.low_usage_supported is None:
+                        cap = self.exchange(f"{self.key}\tCAPS LOW\n") if supports_count else b"ERR"
+                        if cap not in (b"OK LOW", b"ERR"):
+                            raise OSError("unexpected prism low-usage response")
+                        self.low_usage_supported = cap == b"OK LOW"
+                        if self.low_usage_supported:
+                            self.usage_label_supported = True
+                    if not self.low_usage_supported:
+                        state = LOW_WORK_FALLBACK.get(state, state)
                 if state in CODEX_STATES:
                     if supports_count and supports_codex is None:
                         labels = self.exchange(f"{self.key}\tCAPS CODEX\n")
@@ -286,6 +311,20 @@ class PrismLink:
                         self.calendar_label_supported = labels == b"OK CALENDAR"
                     if not self.calendar_label_supported:
                         state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                if state in OUT_WORK_FALLBACK or state in RECOVERY_STATES:
+                    if self.usage_recovery_supported is None:
+                        cap = self.exchange(f"{self.key}\tCAPS RECOVERY\n") if supports_count else b"ERR"
+                        if cap not in (b"OK RECOVERY", b"ERR"):
+                            raise OSError("unexpected prism usage recovery response")
+                        self.usage_recovery_supported = cap == b"OK RECOVERY"
+                        if self.usage_recovery_supported:
+                            self.usage_label_supported = True
+                    if not self.usage_recovery_supported:
+                        if state in RECOVERY_STATES:
+                            state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                            animate_usage = False
+                        else:
+                            state = OUT_WORK_FALLBACK[state]
                 if state in USAGE_STATES:
                     if self.usage_label_supported is None:
                         labels = self.exchange(f"{self.key}\tCAPS USAGE\n") if supports_count else b"ERR"
@@ -348,6 +387,8 @@ class PrismLink:
                 self.input_label_supported = None
                 self.calendar_label_supported = None
                 self.usage_label_supported = None
+                self.low_usage_supported = None
+                self.usage_recovery_supported = None
                 self.status = "Disconnected; retrying"
                 # Keep the newest snapshot, but do not let updates interrupt
                 # the retry interval while the device is unreachable.

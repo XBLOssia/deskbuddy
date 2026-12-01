@@ -55,28 +55,32 @@ def relief(draw, path, width, face, edge, shadow):
     tilted_stroke(draw, path, width, (0, 0), face)
 
 
-def draw_tile(role):
+def draw_tile(role, *, low_usage=False):
     image = tile_base(role)
     draw = ImageDraw.Draw(image)
 
     if role == 'idle':
+        shade, face, light, glint = (('#5a1725', '#ae2639', '#d84650', '#f38280') if low_usage else
+                                     ('#1a2b51', '#19386b', '#3565ad', '#719bd2'))
         path = [(10, 40), (10, 10), (40, 10), (40, 40), (19, 40),
                 (19, 19), (32, 19), (32, 31), (26, 31), (26, 26)]
         tilted_stroke(draw, path, 1.8, (2, 3), '#cbba92')
-        tilted_stroke(draw, path, 1.8, (1, 2), '#1a2b51')
-        tilted_stroke(draw, path, 1.8, (0, 0), '#19386b')
-        tilted_stroke(draw, path, 1.15, (-.35, -.45), '#3565ad')
+        tilted_stroke(draw, path, 1.8, (1, 2), shade)
+        tilted_stroke(draw, path, 1.8, (0, 0), face)
+        tilted_stroke(draw, path, 1.15, (-.35, -.45), light)
         for highlight in [((12, 9), (33, 9)), ((21, 18), (30, 18)), ((39, 12), (39, 22))]:
-            draw.line([tuple(round(p) for p in project(x, y)) for x, y in highlight], fill='#719bd2')
+            draw.line([tuple(round(p) for p in project(x, y)) for x, y in highlight], fill=glint)
     elif role == 'working':
+        shade, edge, face, glint = (('#451827', '#a72f47', '#ff6e66', '#ffaca0') if low_usage else
+                                    ('#102847', '#9b8864', '#eedcaa', '#fff3d0'))
         # The shallower relief keeps the gap between the connected bands open.
-        tilted_stroke(draw, WORKING_PATH, 1.15, (1.0, 1.8), '#102847')
-        tilted_stroke(draw, WORKING_PATH, 1.15, (0, .6), '#9b8864')
-        tilted_stroke(draw, WORKING_PATH, 1.02, (0, 0), '#eedcaa')
+        tilted_stroke(draw, WORKING_PATH, 1.15, (1.0, 1.8), shade)
+        tilted_stroke(draw, WORKING_PATH, 1.15, (0, .6), edge)
+        tilted_stroke(draw, WORKING_PATH, 1.02, (0, 0), face)
         highlights = [((13, 9.5), (36, 9.5)), ((13, 25.5), (37, 25.5)),
                       ((13, 30.5), (29, 30.5)), ((23, 14.5), (29, 14.5))]
         for segment in highlights:
-            draw.line([tuple(round(p) for p in project(x, y)) for x, y in segment], fill='#fff3d0')
+            draw.line([tuple(round(p) for p in project(x, y)) for x, y in segment], fill=glint)
     elif role == 'attention':
         face, edge, shadow = '#343875', '#24244d', '#b67b3e'
         key = [(9, 39), (9, 12), (29, 12), (29, 38), (16, 38),

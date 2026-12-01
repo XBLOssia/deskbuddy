@@ -49,8 +49,8 @@ existing firmware. The image header is generated from the bundled artwork and
 is not checked in. To regenerate the checked-in square sprites after changing
 their drawing, run `python firmware/prism_test/draw_symbols.py` before building
 the header.
-Use `python firmware/prism_test/draw_usage.py` to redraw both **Be back later**
-strips. The character artwork uses Georgia Bold for the sign. Set
+Use `python firmware/prism_test/draw_usage.py` to redraw the **Be back later**
+strips and the shared portrait motion layer. The character artwork uses Georgia Bold for the sign. Set
 `DESKBUDDY_SIGN_FONT` to its font file on systems without the Windows font path.
 
 On this PC the project's isolated Arduino configuration is at
@@ -182,11 +182,23 @@ Current firmware labels the local Codex pilot's activity as `CODEX WORKING`,
 and work alongside the timer and alert count.
 
 Firmware advertising `CAPS USAGE` → `OK USAGE` also accepts the usage warning
-and closed labels, with separate test labels. The existing motion flag plays
-the **Be back later** animation once for those states. Character and symbol views then
-hold their final frame. Usage updates carry a state label without account
+and closed labels, with separate test labels. Firmware advertising
+`CAPS RECOVERY` → `OK RECOVERY` also recognizes `WORKING / USAGE OUT`,
+`WORKING / OUT TEST`, `USAGE RESTORED`, and `RECOVERY TEST`. Closure uses the
+red Idle or Working art. Recovery uses the original blue animation in reverse.
+The motion flag plays each transition once. Character and symbol views hold
+their final pose while the label is active. Usage updates carry a state label without account
 identifiers or remaining percentages. USB `USAGE?` reports the current
-zero-based animation frame and the total frame count.
+zero-based animation frame and the total frame count. USB `USAGEDRAW?`
+reports the usage animation frame drawn successfully by the display driver.
+
+Firmware advertising `CAPS LOW` → `OK LOW` paints the Idle spiral and Working
+bands red in both character and symbol views during a usage warning.
+`WORKING / USAGE LOW` and `WORKING / LOW TEST` carry the Working warning.
+USB `LOWDRAW?` reports the red artwork most recently drawn by the display
+driver, including its view and activity.
+To regenerate the red variants, run `python firmware/prism_test/draw_low_usage.py`
+before generating the image header.
 
 Finished replies move to a green square at the upper right after 15 seconds.
 The square shows a number for multiple unread finished replies. Acknowledge

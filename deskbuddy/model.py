@@ -96,6 +96,8 @@ class Model:
         self.closed_codex_sessions: set[str] = set()
         self.seen_codex_turns: set[tuple[str, str]] = set()
         self.codex_usage = None
+        self.usage_closed_working = False
+        self.usage_recovering = False
         self.reduced_motion = True
         self.prism_pulses = False
         self.prism_idle_sleep = False
@@ -256,6 +258,8 @@ class Model:
             return "attention"
         if self.codex_usage and self.codex_usage.level == "exhausted":
             return "exhausted"
+        if self.usage_recovering:
+            return "recovery"
         return "working" if working or self.timer.running else "idle"
 
     def status(self, attention=None):
@@ -267,6 +271,8 @@ class Model:
             return "Demo session still needs input"
         if self.codex_usage and self.codex_usage.level == "exhausted":
             return self.codex_usage.label
+        if self.usage_recovering:
+            return ("Test · " if self.codex_usage and self.codex_usage.simulated else "") + "Codex usage restored"
         if any(s.status == "working" and not s.simulated for s in self.sessions.values()):
             return "Codex is working"
         if working:

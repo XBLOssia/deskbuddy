@@ -5,7 +5,8 @@ import tkinter as tk
 
 from .paths import asset_root
 
-ROLES = ('idle', 'working', 'attention', 'done', 'name', 'exhausted')
+EXHAUSTED_ART = ('exhausted', 'exhausted_idle', 'exhausted_working')
+ROLES = ('idle', 'working', 'attention', 'done', 'name', 'low_idle', 'low_working') + EXHAUSTED_ART
 TILE_SIZE = 52
 
 
@@ -13,6 +14,10 @@ TILE_SIZE = 52
 def exhausted_frame_ms():
     manifest = sprite_path("exhausted").parents[1] / "appearance.json"
     return tuple(json.loads(manifest.read_text(encoding="utf-8"))["exhausted_frame_ms"])
+
+
+def recovery_frame_ms(closing):
+    return (300, *reversed(closing[1:])) if closing else ()
 
 
 def sprite_path(role):
@@ -29,10 +34,13 @@ def draw_symbol(canvas, mood, size=240, frame=0):
         cache = canvas._symbol_images = {}
     key = (mood, zoom, frame)
     if key not in cache:
-        if mood == 'exhausted':
-            original = getattr(canvas, '_exhausted_strip', None)
+        if mood in EXHAUSTED_ART:
+            strips = getattr(canvas, '_usage_strips', None)
+            if strips is None:
+                strips = canvas._usage_strips = {}
+            original = strips.get(mood)
             if original is None:
-                original = canvas._exhausted_strip = tk.PhotoImage(master=canvas, file=str(sprite_path(mood)))
+                original = strips[mood] = tk.PhotoImage(master=canvas, file=str(sprite_path(mood)))
             cell = tk.PhotoImage(master=canvas, width=TILE_SIZE, height=TILE_SIZE)
             x = frame * TILE_SIZE
             cell.tk.call(str(cell), 'copy', str(original), '-from', x, 0, x + TILE_SIZE, TILE_SIZE)

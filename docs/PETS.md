@@ -117,9 +117,10 @@ An `exhausted` override can also be a horizontal strip of up to 24
 and holds the last frame until the state clears. The optional
 `exhausted_frame_ms` array sets a duration of 40 to 5,000 milliseconds for
 each frame before the final pose. The default is 200 milliseconds per frame.
-Diogenes ducks inside his pot and hangs a **Be back later** sign. The bundled
-symbol view hangs a matching sign. Imported pets without an override keep
-their idle artwork with a CLOSED sign.
+Diogenes uses the red `exhausted_idle` or `exhausted_working` strip to hang
+a **Be back later** sign. The square view uses matching artwork. Recovery
+plays the original blue `exhausted` strip in reverse. Imported pets with
+their own closing strip can use it for both transitions.
 
 ## Verification and limits
 

@@ -14,7 +14,9 @@ MAX_STATUS_FRAMES = 24
 DEFAULT_CLOSING_FRAME_MS = 200
 ROW_FRAMES = (6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8)
 # These are application roles, not a claim that a finished reply passed review.
-ROLE_ROWS = {"idle": 0, "working": 7, "attention": 6, "name": 6, "done": 8, "exhausted": 0}
+ROLE_ROWS = {"idle": 0, "working": 7, "attention": 6, "name": 6, "done": 8, "exhausted": 0,
+             "low_idle": 0, "low_working": 7, "exhausted_idle": 0, "exhausted_working": 7}
+STRIP_ROLES = {"exhausted", "exhausted_idle", "exhausted_working", "low_idle", "low_working"}
 
 
 def closing_frame(elapsed, count, frame_ms=()):
@@ -148,8 +150,8 @@ class PetAppearance:
                 raise ValueError("Invalid pet status skin.")
             path = manifest.parent / relative
             dimensions = png_dimensions(path)
-            if dimensions == CELL or (role == "exhausted" and dimensions[1] == CELL[1]):
-                self.skins[role] = PetStatusFrames(master, path, allow_strip=role == "exhausted")
+            if dimensions == CELL or (role in STRIP_ROLES and dimensions[1] == CELL[1]):
+                self.skins[role] = PetStatusFrames(master, path, allow_strip=role in STRIP_ROLES)
             else:
                 self.skins[role] = PetSpriteSheet(master, path)
         timings = data.get("exhausted_frame_ms", [])
@@ -160,6 +162,10 @@ class PetAppearance:
         )):
             raise ValueError("Exhausted timing needs one duration in milliseconds per frame before the final pose.")
         self.exhausted_frame_ms = tuple(timings)
+        if timings and any(role in self.skins and (
+                not isinstance(self.skins[role], PetStatusFrames) or self.skins[role].count != len(timings) + 1
+        ) for role in ("exhausted_idle", "exhausted_working")):
+            raise ValueError("Each closing artwork strip must match the closing frame timings.")
 
     def frames(self, role, available):
         return self.skins.get(role, self.base).frames(role, available)

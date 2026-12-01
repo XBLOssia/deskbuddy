@@ -1,7 +1,7 @@
 import unittest
 
 from deskbuddy.sprites import closing_frame, png_dimensions
-from deskbuddy.symbols import ROLES, TILE_SIZE, exhausted_frame_ms, sprite_path
+from deskbuddy.symbols import EXHAUSTED_ART, ROLES, TILE_SIZE, exhausted_frame_ms, recovery_frame_ms, sprite_path
 
 
 class SymbolTest(unittest.TestCase):
@@ -9,7 +9,7 @@ class SymbolTest(unittest.TestCase):
         sprites = set()
         for role in ROLES:
             path = sprite_path(role)
-            frames = len(exhausted_frame_ms()) + 1 if role == "exhausted" else 1
+            frames = len(exhausted_frame_ms()) + 1 if role in EXHAUSTED_ART else 1
             self.assertEqual(png_dimensions(path), (TILE_SIZE * frames, TILE_SIZE), role)
             sprites.add(path.read_bytes())
         self.assertEqual(TILE_SIZE * 4, 208)
@@ -27,6 +27,10 @@ class SymbolTest(unittest.TestCase):
         self.assertEqual(closing_frame(.816, count, timings), 2)
         self.assertEqual(closing_frame(10, count, timings), count - 1)
         self.assertEqual(closing_frame(.220, 6), 1)
+        recovery = recovery_frame_ms(timings)
+        self.assertEqual(len(recovery), count - 1)
+        self.assertEqual(count - 1 - closing_frame(0, count, recovery), count - 1)
+        self.assertEqual(count - 1 - closing_frame(10, count, recovery), 0)
 
 
 if __name__ == '__main__':

@@ -13,8 +13,9 @@ The resting face is preserved across the status treatments. Text and badges
 identify the status as well as the pot design.
 
 The out-of-usage animation uses a rounder pot opening as a shared layer.
-Diogenes ducks inside and hangs a **Be back later** sign. The square symbol
-has a matching sign. Both styles share the timing in the appearance manifest.
+Diogenes ducks inside the red Idle or Working pot and hangs a **Be back later**
+sign. The square symbols have matching signs. Recovery reverses the original
+blue sequence. Both views share the timing in the appearance manifest.
 
 `appearance.json` contains only relative asset paths. It has no account ID, pet
 record ID or private Library URL. The app does not update or synchronize a remote pet.

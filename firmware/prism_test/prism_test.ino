@@ -25,6 +25,7 @@ public:
   }
 };
 PrismDisplay display;
+LGFX_Sprite usageSprite(&display);
 Preferences prefs;
 String command;
 WiFiServer server(4210);
@@ -59,8 +60,10 @@ bool symbolView = false;
 bool usageAnimation = false;
 uint32_t usageStarted = 0;
 uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
+uint8_t drawnUsageArt = UINT8_MAX;
 LocalCountdown countdown;
 uint32_t drawnCountdownSecond = UINT32_MAX;
+const char *drawnLowArtwork = nullptr;
 
 constexpr uint32_t brightnessDuty(uint8_t percent) {
   uint32_t duty = (uint32_t(percent) * percent * BACKLIGHT_PWM_MAX + 5000) / 10000;
@@ -97,11 +100,24 @@ bool isAttentionState(const String &value) {
 }
 
 bool isUsageExhausted(const String &value) {
-  return value == "CODEX OUT OF USAGE" || value == "USAGE OUT TEST";
+  return value == "CODEX OUT OF USAGE" || value == "USAGE OUT TEST" ||
+         value == "WORKING / USAGE OUT" || value == "WORKING / OUT TEST";
+}
+
+bool isUsageRecovery(const String &value) {
+  return value == "USAGE RESTORED" || value == "RECOVERY TEST";
+}
+
+bool isLowWorking(const String &value) {
+  return value == "WORKING / USAGE LOW" || value == "WORKING / LOW TEST";
+}
+
+bool isLowIdle(const String &value) {
+  return value == "CODEX NEAR LIMIT" || value == "USAGE LOW TEST";
 }
 
 bool isUsageState(const String &value) {
-  return isUsageExhausted(value) || value == "CODEX NEAR LIMIT" || value == "USAGE LOW TEST";
+  return isUsageExhausted(value) || isUsageRecovery(value) || isLowIdle(value) || isLowWorking(value);
 }
 
 bool showLocalCompletion() {
@@ -264,7 +280,8 @@ void drawFooter() {
   const unsigned long shownSeconds = local ? countdown.seconds(now) : seconds;
   const int shownFraction = local ? countdown.fraction(now) : fraction;
   drawnCountdownSecond = local ? shownSeconds : UINT32_MAX;
-  bool attentionColor = isAttentionState(shown) || isNameState(shown) || isUsageState(shown);
+  bool attentionColor = isAttentionState(shown) || isNameState(shown) ||
+                        (isUsageState(shown) && !isUsageRecovery(shown));
   uint16_t color = shown == "OFFLINE" ? TFT_DARKGREY : attentionColor ? TFT_ORANGE : TFT_CYAN;
   display.fillRect(0, 208, 240, 32, TFT_BLACK);
   display.setTextColor(color, TFT_BLACK);
@@ -304,22 +321,58 @@ void drawReplyBadge() {
   }
 }
 
+uint8_t usageArtworkFrame() {
+  return isUsageRecovery(state) ? USAGE_FRAME_COUNT - 1 - usageFrame : usageFrame;
+}
+
 void drawUsageFrame() {
-  const UsageFrame &image = symbolView ? symbol_exhausted[usageFrame] : pet_exhausted[usageFrame];
+  const bool working = state == "WORKING / USAGE OUT" || state == "WORKING / OUT TEST";
+  const uint8_t art = isUsageRecovery(state) ? 0 : working ? 2 : 1;
+  const uint8_t frame = usageArtworkFrame();
+  drawnUsageArt = UINT8_MAX;
   if (symbolView) {
-    display.drawPng(image.data, image.size, 16, 0);
-  } else {
-    display.drawJpg(image.data, image.size, 24 + USAGE_PET_PATCH_X, USAGE_PET_PATCH_Y);
+    const UsageFrame &image = usage_symbols[art][frame];
+    if (display.drawPng(image.data, image.size, 16, 0)) drawnUsageArt = art;
+    return;
   }
+  const UsageFrame &pot = usage_pots[art];
+  const UsageLayer &motion = usage_layers[frame];
+  if (usageSprite.getBuffer() || usageSprite.createSprite(192, 208)) {
+    const bool base = usageSprite.drawJpg(pot.data, pot.size, 0, 0);
+    const bool layer = !motion.data || usageSprite.drawPng(motion.data, motion.size, motion.x, motion.y);
+    if (base && layer) {
+      usageSprite.pushSprite(24, 0);
+      drawnUsageArt = art;
+      return;
+    }
+  }
+  const bool base = display.drawJpg(pot.data, pot.size, 24, 0);
+  const bool layer = !motion.data || display.drawPng(motion.data, motion.size, 24 + motion.x, motion.y);
+  if (base && layer) drawnUsageArt = art;
 }
 
 void drawPet() {
   const String shown = displayedState();
+  drawnLowArtwork = nullptr;
+  drawnUsageArt = UINT8_MAX;
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
-  if (isUsageExhausted(shown)) {
-    if (!symbolView) display.drawJpg(pet_exhausted_base, sizeof(pet_exhausted_base), 24, 0);
+  if (isUsageExhausted(shown) || isUsageRecovery(shown)) {
     drawUsageFrame();
+  } else if (isLowWorking(shown) || isLowIdle(shown)) {
+    const bool working = isLowWorking(shown);
+    if (symbolView) {
+      const bool drawn = working ? display.drawPng(symbol_low_working, sizeof(symbol_low_working), 16, 0)
+                                 : display.drawPng(symbol_low_idle, sizeof(symbol_low_idle), 16, 0);
+      if (drawn) drawnLowArtwork = working ? "SYMBOL WORKING" : "SYMBOL IDLE";
+    } else {
+      const bool base = working ? display.drawJpg(pet_working, sizeof(pet_working), 24, 0)
+                                : display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
+      const bool red = working ?
+        display.drawPng(pet_low_working, sizeof(pet_low_working), 24 + pet_low_working_x, pet_low_working_y) :
+        display.drawPng(pet_low_idle, sizeof(pet_low_idle), 24 + pet_low_idle_x, pet_low_idle_y);
+      if (base && red) drawnLowArtwork = working ? "CHARACTER WORKING" : "CHARACTER IDLE";
+    }
   } else if (symbolView && (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING"))
     display.drawPng(symbol_working, sizeof(symbol_working), 16, 0);
   else if (symbolView && isAttentionState(shown))
@@ -427,11 +480,18 @@ void handleCommand(const String& line) {
                         String(isIdleSleeping(millis()) ? 1 : 0) + " " + String(drivenBrightness));
   } else if (line == "STATE?") {
     Serial.println("OK " + displayedState());
+  } else if (line == "LOWDRAW?") {
+    Serial.println(String("OK ") + (drawnLowArtwork ? drawnLowArtwork : "NONE"));
   } else if (line == "TIMER?") {
     Serial.println(String("OK ") + (countdown.finished() ? "DONE" : countdown.installed() ? "ARMED" : "NONE") +
                    " " + String(countdown.seconds(millis())));
   } else if (line == "USAGE?") {
-    Serial.println("OK USAGE " + String(usageFrame) + " " + String(USAGE_FRAME_COUNT));
+    Serial.println("OK USAGE " + String(usageArtworkFrame()) + " " + String(USAGE_FRAME_COUNT));
+  } else if (line == "USAGEDRAW?") {
+    if (drawnUsageArt == UINT8_MAX) Serial.println("OK NONE");
+    else Serial.println(String("OK ") + (symbolView ? "SYMBOL " : "CHARACTER ") +
+                        (drawnUsageArt == 0 ? "RECOVERY " : drawnUsageArt == 1 ? "IDLE " : "WORKING ") +
+                        String(usageArtworkFrame()));
   } else if (line == "BRSTATE") {
     if (!brightnessReady) Serial.println("ERR backlight unavailable");
     else Serial.println("OK " + String(brightness) + " " + String(actualBrightness) + " " +
@@ -542,6 +602,12 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS USAGE") {
         client.println("OK USAGE"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS LOW") {
+        client.println("OK LOW"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS RECOVERY") {
+        client.println("OK RECOVERY"); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.substring(tab + 1) == "CAPS BADGE") {
         client.println("OK V7"); client.stop(); incoming = ""; break;
       }
@@ -563,7 +629,7 @@ void loop() {
       bool badgeProtocol = version == "V7" || sleepProtocol;
       bool countProtocol = version == "V6" || badgeProtocol;
       bool mayPulse = isNameState(next) || next == "TIMER DONE";
-      bool mayAnimate = isUsageExhausted(next);
+      bool mayAnimate = isUsageExhausted(next) || isUsageRecovery(next);
       int t9 = t8 < 0 ? -1 : incoming.indexOf('\t', t8 + 1);
       int t10 = t9 < 0 ? -1 : incoming.indexOf('\t', t9 + 1);
       int t11 = t10 < 0 ? -1 : incoming.indexOf('\t', t10 + 1);
@@ -701,7 +767,8 @@ void loop() {
   if (usageAnimation && !showLocalCompletion() && usageFrame < USAGE_FRAME_COUNT - 1) {
     uint32_t elapsed = millis() - usageStarted;
     uint8_t nextFrame = usageFrame;
-    while (nextFrame < USAGE_FRAME_COUNT - 1 && elapsed >= USAGE_FRAME_ENDS[nextFrame]) ++nextFrame;
+    const uint16_t *ends = isUsageRecovery(state) ? RECOVERY_FRAME_ENDS : USAGE_FRAME_ENDS;
+    while (nextFrame < USAGE_FRAME_COUNT - 1 && elapsed >= ends[nextFrame]) ++nextFrame;
     if (nextFrame != usageFrame) {
       usageFrame = nextFrame;
       drawUsageFrame();

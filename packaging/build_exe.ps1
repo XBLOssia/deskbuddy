@@ -13,8 +13,12 @@ $assetFiles = @(
     'appearance.json', 'spritesheet.png', 'LICENSE-ART.md',
     'skins/default.png', 'skins/working.png', 'skins/attention.png',
     'skins/done.png', 'skins/name.png', 'skins/exhausted.png',
+    'skins/low_idle.png', 'skins/low_working.png',
+    'skins/exhausted_idle.png', 'skins/exhausted_working.png',
     'symbols/idle.png', 'symbols/working.png', 'symbols/attention.png',
-    'symbols/done.png', 'symbols/name.png', 'symbols/exhausted.png'
+    'symbols/done.png', 'symbols/name.png', 'symbols/exhausted.png',
+    'symbols/low_idle.png', 'symbols/low_working.png',
+    'symbols/exhausted_idle.png', 'symbols/exhausted_working.png'
 )
 $buildBase = Join-Path $project '.local/packaging'
 $runDir = Join-Path $buildBase ([IO.Path]::GetRandomFileName())

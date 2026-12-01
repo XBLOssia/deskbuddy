@@ -8,6 +8,10 @@
     "attention": "skins/attention.png",
     "done": "skins/done.png",
     "name": "skins/name.png",
-    "exhausted": "skins/exhausted.png"
+    "exhausted": "skins/exhausted.png",
+    "exhausted_idle": "skins/exhausted_idle.png",
+    "exhausted_working": "skins/exhausted_working.png",
+    "low_idle": "skins/low_idle.png",
+    "low_working": "skins/low_working.png"
   }
 }

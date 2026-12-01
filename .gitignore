@@ -37,6 +37,11 @@ assets/pets/diogenes/skins/*
 !assets/pets/diogenes/skins/done.png
 !assets/pets/diogenes/skins/name.png
 !assets/pets/diogenes/skins/exhausted.png
+!assets/pets/diogenes/skins/low_idle.png
+!assets/pets/diogenes/skins/low_working.png
+!assets/pets/diogenes/skins/exhausted_idle.png
+!assets/pets/diogenes/skins/exhausted_working.png
+!assets/pets/diogenes/skins/usage_motion.png
 !assets/pets/diogenes/skins/status-contact-sheet.png
 
 # Local artwork production helpers require the unpublished source material.

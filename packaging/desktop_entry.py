@@ -31,7 +31,9 @@ def verify_ui():
     from deskbuddy.name_listener import NameAlertSettings
     from deskbuddy.schedule_settings import read_schedule
     from deskbuddy.symbols import exhausted_frame_ms
-    with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory:
+    with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory, patch(
+            'deskbuddy.app.UsageMonitor') as usage_monitor:
+        usage_monitor.return_value.reading = None
         root = tk.Tk()
         root.withdraw()
         app = App(root, Path(directory) / 'state.json')
@@ -55,15 +57,35 @@ def verify_ui():
         app.cycle_usage_test()
         assert "8% remaining" in app.buddy_status.cget("text")
         assert "8% remaining" in app.compact_badge.cget("text")
+        for buddy in (app.buddy, app.compact_buddy):
+            assert any(role == "low_idle" for role, _, _ in buddy._symbol_images)
+        app.simulate("working")
+        for buddy in (app.buddy, app.compact_buddy):
+            assert any(role == "low_working" for role, _, _ in buddy._symbol_images)
+        app.view_choice.set("Character")
+        app.choose_view()
+        assert len(app.pet.frames("low_idle", px(216))) == 6
+        working = app.pet.frames("low_working", px(216))[0]
+        for buddy in (app.buddy, app.compact_buddy):
+            assert buddy.itemcget(buddy.find_all()[0], "image") == str(working)
+        app.clear_simulations()
+        app.view_choice.set("Symbol")
+        app.choose_view()
+        app.cycle_usage_test()
         app.cycle_usage_test()
         assert "Test · Codex out of usage" == app.compact_status.cget("text")
         last_frame = len(exhausted_frame_ms())
-        assert any(role == "exhausted" and frame == last_frame for role, _, frame in app.buddy._symbol_images)
+        assert any(role == "exhausted_idle" and frame == last_frame for role, _, frame in app.buddy._symbol_images)
         app.view_choice.set("Character")
         app.choose_view()
-        frames = app.pet.frames("exhausted", px(216))
+        frames = app.pet.frames("exhausted_idle", px(216))
         assert len(frames) == last_frame + 1 == 17
         assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(frames[-1])
+        app.cycle_usage_test()
+        assert app.buddy.last_mood == "recovery"
+        assert app.compact_status.cget("text") == "Test · Codex usage restored"
+        recovered = app.pet.frames("exhausted", px(216))[0]
+        assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(recovered)
         app.cycle_usage_test()
         assert app.buddy.last_mood == "idle"
         app.view_choice.set("Symbol")
