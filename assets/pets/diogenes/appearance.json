@@ -2,10 +2,12 @@
   "version": 1,
   "name": "Diogenes",
   "base_sheet": "spritesheet.png",
+  "exhausted_frame_ms": [750, 65, 65, 70, 70, 200, 80, 85, 120, 85, 75, 70, 60, 65, 65, 85],
   "status_skins": {
     "working": "skins/working.png",
     "attention": "skins/attention.png",
     "done": "skins/done.png",
-    "name": "skins/name.png"
+    "name": "skins/name.png",
+    "exhausted": "skins/exhausted.png"
   }
 }

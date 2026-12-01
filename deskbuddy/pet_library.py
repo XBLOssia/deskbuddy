@@ -79,12 +79,14 @@ class PetLibrary:
         name = name.strip()
         if not name or len(name) > 80:
             raise ValueError("Enter a pet name of 1 to 80 characters.")
+        exhausted_timing = []
         if source.suffix.lower() == ".json":
             if source.stat().st_size > 100_000:
                 raise ValueError("Appearance manifest is too large.")
             data = json.loads(source.read_text(encoding="utf-8"))
             # Decode the exact source before copying anything into the library.
-            PetAppearance(self.master, source)
+            appearance = PetAppearance(self.master, source)
+            exhausted_timing = list(appearance.exhausted_frame_ms)
             base = source.parent / data["base_sheet"]
             skins = {role: source.parent / path for role, path in data.get("status_skins", {}).items()}
         elif source.suffix.lower() == ".png":
@@ -103,7 +105,10 @@ class PetLibrary:
                     raise ValueError("Unknown status skin.")
                 mapped[role] = f"{role}.png"
                 shutil.copyfile(path, stage / mapped[role])
-            (stage / "appearance.json").write_text(json.dumps({"version": 1, "base_sheet": "spritesheet.png", "status_skins": mapped}, indent=2), encoding="utf-8")
+            manifest = {"version": 1, "base_sheet": "spritesheet.png", "status_skins": mapped}
+            if exhausted_timing:
+                manifest["exhausted_frame_ms"] = exhausted_timing
+            (stage / "appearance.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
             (stage / "pet.json").write_text(json.dumps({"name": name}, ensure_ascii=False), encoding="utf-8")
             PetAppearance(self.master, stage / "appearance.json")
             os.replace(stage, self.directory / key)

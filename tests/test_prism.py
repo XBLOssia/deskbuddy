@@ -3,11 +3,14 @@ import queue
 import socket
 from pathlib import Path
 import tempfile
+from threading import Event
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from deskbuddy.codex_usage import UsageReading
 from deskbuddy.model import Model
-from deskbuddy.prism import PrismLink, display_state, display_snapshot, load_pairing
+from deskbuddy.prism import LINK_INTERVAL_SECONDS, PrismLink, display_state, display_snapshot, load_pairing
 
 
 class PrismTest(unittest.TestCase):
@@ -94,6 +97,68 @@ class PrismTest(unittest.TestCase):
                     link.close()
                     link.thread.join(timeout=2)
 
+    def test_prism_negotiates_calendar_label_and_preserves_count_on_older_firmware(self):
+        model = Model()
+        model.test_calendar()
+        snapshot = display_snapshot(model, False)
+        self.assertEqual(snapshot, ("CALENDAR TEST", "N", 0, 0, 1, 0))
+        for caps, expected in ((b"OK CALENDAR", "CALENDAR TEST"), (b"ERR", "IDLE")):
+            messages = queue.Queue()
+
+            def exchange(link, message):
+                messages.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS CALENDAR\n"):
+                    return caps
+                return b"OK"
+
+            with self.subTest(caps=caps), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    self.assertTrue(messages.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", messages.get(timeout=2))
+                    link.set_snapshot(snapshot)
+                    self.assertTrue(messages.get(timeout=2).endswith("\tCAPS CALENDAR\n"))
+                    self.assertTrue(messages.get(timeout=2).endswith(f"\tV6\t{expected}\tN\t0\t0\tN\tnone\tkeep\t0\t1\n"))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
+    def test_prism_negotiates_usage_label_and_sends_animation_only_when_supported(self):
+        for caps, state, animate in ((b"OK USAGE", "USAGE OUT TEST", 1), (b"ERR", "IDLE", 0)):
+            messages = queue.Queue()
+
+            def exchange(link, message):
+                messages.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS USAGE\n"):
+                    return caps
+                return b"OK"
+
+            with self.subTest(caps=caps), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    messages.get(timeout=2)
+                    messages.get(timeout=2)
+                    model = Model()
+                    model.codex_usage = UsageReading("exhausted", simulated=True)
+                    link.set_usage_animation(True)
+                    link.set_snapshot(display_snapshot(model, False))
+                    message = messages.get(timeout=2)
+                    if "\tV6\tIDLE\t" in message:
+                        message = messages.get(timeout=2)
+                    self.assertTrue(message.endswith("\tCAPS USAGE\n"))
+                    self.assertTrue(messages.get(timeout=2).endswith(
+                        f"\tV6\t{state}\tN\t0\t0\tN\tnone\tkeep\t{animate}\t0\n"))
+                    link.set_usage_animation(False)
+                    self.assertTrue(messages.get(timeout=2).endswith(
+                        f"\tV6\t{state}\tN\t0\t0\tN\tnone\tkeep\t0\t0\n"))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
     def test_timer_snapshot_survives_overlapping_attention(self):
         now = [100.0]
         model = Model(clock=lambda: now[0])
@@ -124,6 +189,19 @@ class PrismTest(unittest.TestCase):
         model.start_timer()
         now[0] += 60
         model.tick()
+        self.assertEqual(display_snapshot(model, True), ('TIMER DONE', 'F', 0, 0, 1, 0))
+
+    def test_timer_snapshot_tracks_elapsed_time_during_wall_clock_changes(self):
+        wall, elapsed = [1000.0], [50.0]
+        model = Model(clock=lambda: wall[0], timer_clock=lambda: elapsed[0])
+        model.configure_timer('test', 1, 'down')
+        model.start_timer()
+        wall[0] += 3600
+        elapsed[0] += 15
+        self.assertEqual(display_snapshot(model, True), ('TIMER RUNNING', 'RD', 45, 750, 0, 0))
+        wall[0] -= 7200
+        elapsed[0] += 45
+        self.assertTrue(model.tick())
         self.assertEqual(display_snapshot(model, True), ('TIMER DONE', 'F', 0, 0, 1, 0))
 
     def test_prism_count_bounds(self):
@@ -165,8 +243,23 @@ class PrismTest(unittest.TestCase):
                 link.close()
                 link.thread.join(timeout=2)
 
-    def test_explicit_clear_retries_after_connection_failure(self):
+    def test_exchange_requires_a_complete_acknowledgement_line(self):
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        link = SimpleNamespace(host="192.0.2.10")
+        with patch("deskbuddy.prism.socket.create_connection", return_value=connection):
+            connection.recv.side_effect = [b"O", b"K\r", b"\n"]
+            self.assertEqual(PrismLink.exchange(link, "fixture\n"), b"OK")
+            connection.recv.side_effect = [b"OK", b""]
+            with self.assertRaisesRegex(OSError, "incomplete prism response"):
+                PrismLink.exchange(link, "fixture\n")
+
+    def test_reconnect_waits_and_replays_latest_state_and_manual_brightness(self):
         messages = queue.Queue()
+        retry = queue.Queue()
+        offline = Event()
+        retry_ready = Event()
+
         class Connection:
             def __enter__(self): return self
             def __exit__(self, *args): pass
@@ -175,25 +268,40 @@ class PrismTest(unittest.TestCase):
                 self.response = b'ERR\n' if value.endswith(b'\tCAPS\n') else b'OK\n'
                 messages.put(value.decode('ascii'))
             def recv(self, size): return self.response
-        attempts = queue.Queue()
-        count = [0]
+
         def connect(*args, **kwargs):
-            count[0] += 1
-            attempts.put(True)
-            if count[0] == 1:
+            if offline.is_set():
                 raise socket.timeout('offline')
             return Connection()
-        with patch('deskbuddy.prism.socket.create_connection', side_effect=connect):
+
+        def wait_for_retry(seconds):
+            retry.put(seconds)
+            retry_ready.wait(timeout=3)
+            return link.stop_event.is_set()
+
+        with patch('deskbuddy.prism.socket.create_connection', side_effect=connect) as connection:
             link = PrismLink('192.0.2.10', 'a' * 32)
             try:
-                attempts.get(timeout=2)
-                # Force an explicit reset after restart, even without a prior
-                # in-memory scheduled state.
-                link.set_schedule(None, None, force_clear=True)
                 self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
-                self.assertTrue(messages.get(timeout=2).endswith('\tM\tmanual\n'))
+                self.assertIn('\tV2\tIDLE\t', messages.get(timeout=2))
+                with patch.object(link.stop_event, 'wait', side_effect=wait_for_retry):
+                    offline.set()
+                    link.set_snapshot(('TIMER RUNNING', 'RD', 20, 200))
+                    self.assertEqual(retry.get(timeout=2), LINK_INTERVAL_SECONDS)
+                    self.assertEqual(link.status, 'Disconnected; retrying')
+                    attempt_count = connection.call_count
+                    link.set_snapshot(('TIMER RUNNING', 'RD', 19, 190))
+                    link.set_schedule(None, None, force_clear=True)
+                    link.set_snapshot(('TIMER DONE', 'F', 0, 0))
+                    self.assertTrue(link.wake.is_set())
+                    self.assertEqual(connection.call_count, attempt_count)
+                    offline.clear()
+                    retry_ready.set()
+                    self.assertTrue(messages.get(timeout=2).endswith('\tCAPS\n'))
+                    self.assertTrue(messages.get(timeout=2).endswith('\tV3\tTIMER DONE\tF\t0\t0\tM\tmanual\n'))
             finally:
                 link.close()
+                retry_ready.set()
                 link.thread.join(timeout=2)
 
     def test_symbol_mode_preserves_schedule_and_can_return_to_character(self):

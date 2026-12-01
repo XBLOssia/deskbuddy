@@ -16,6 +16,7 @@ from .paths import data_root
 NAME_MODEL = "vosk-model-small-en-us-0.15"
 DEFAULT_MICROPHONE = "System default"
 MICROPHONE_TIMEOUT = 3
+SILENCE_SECONDS = 3
 
 
 def _tokens(text):
@@ -194,6 +195,8 @@ class NameListener:
             detector = new_recognizer(model_path, sample_rate, settings)
             if self.stopping.is_set():
                 return
+            silence_limit = SILENCE_SECONDS * sample_rate * 2
+            silent_bytes = 0
             with audio.RawInputStream(device=device, samplerate=sample_rate, channels=1, dtype="int16",
                                       blocksize=max(1, sample_rate // 10), callback=receive):
                 if not self.stopping.is_set():
@@ -210,6 +213,7 @@ class NameListener:
                     audio_received = time.monotonic()
                     if gap.is_set():
                         gap.clear()
+                        silent_bytes = 0
                         detector.recognizer.Reset()
                         for _ in range(chunk_queue.maxsize):
                             try:
@@ -217,6 +221,10 @@ class NameListener:
                             except Empty:
                                 break
                         continue
+                    if self.stopping.is_set():
+                        break
+                    silent_bytes = silent_bytes + len(chunk) if chunk.count(0) == len(chunk) else 0
+                    self.status = "Listening · no signal" if silent_bytes >= silence_limit else "Listening"
                     if detector.feed(chunk) and not self.stopping.is_set():
                         try:
                             self.hits.put_nowait(True)

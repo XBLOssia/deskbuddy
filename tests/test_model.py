@@ -51,6 +51,32 @@ class ModelTests(unittest.TestCase):
         self.assertFalse(self.model.timer.finished)
         self.assertEqual(self.model.alerts, [])
 
+    def test_running_timers_ignore_forward_and_backward_wall_clock_changes(self):
+        for mode, first, second in (("down", 50, 30), ("up", 10, 30)):
+            with self.subTest(mode=mode):
+                elapsed = Clock()
+                self.model = Model(self.clock, timer_clock=elapsed)
+                self.start(mode=mode)
+                self.clock.now += 3600
+                elapsed.now += 10
+                self.assertFalse(self.model.tick())
+                self.assertEqual(self.model.timer_reading(), first)
+                self.clock.now -= 7200
+                elapsed.now += 20
+                self.assertFalse(self.model.tick())
+                self.assertEqual(self.model.timer_reading(), second)
+
+    def test_pause_after_elapsed_clock_jump_finishes_only_once(self):
+        elapsed = Clock()
+        self.model = Model(self.clock, timer_clock=elapsed)
+        self.start()
+        elapsed.now += 90
+        self.model.pause_timer()
+        self.assertEqual(self.model.timer_reading(), 0)
+        self.assertTrue(self.model.timer.finished)
+        self.assertFalse(self.model.tick())
+        self.assertEqual([alert.key for alert in self.model.alerts], ["timer:finished"])
+
     def test_overlapping_alerts_reveal_next_without_losing_timer(self):
         self.start()
         self.model.update_session("coding", "Coding", 1, "approval")
@@ -63,6 +89,24 @@ class ModelTests(unittest.TestCase):
         self.model.acknowledge("demo:name")
         self.assertEqual(self.model.queue()[0].kind, "input")
         self.assertEqual(self.model.sessions["coding"].status, "approval")
+
+    def test_calendar_is_top_priority_in_arrival_order(self):
+        self.start()
+        self.model.update_session("coding", "Coding", 1, "approval")
+        self.model.notify("reply", "reply", "Reply ready", "")
+        self.model.test_calendar()
+        self.assertEqual(self.model.attention().foreground.key, "demo:calendar")
+        self.assertEqual(self.model.mood(), "attention")
+        self.clock.now += 61
+        self.model.tick()
+        self.model.test_name()
+        self.assertEqual([a.kind for a in self.model.queue()], ["calendar", "timer", "name", "input", "reply"])
+        self.assertTrue(self.model.acknowledge("demo:calendar"))
+        self.assertEqual(self.model.attention().foreground.key, "timer:finished")
+        self.model.test_calendar()
+        self.model.clear_simulations()
+        self.assertEqual(self.model.attention().foreground.key, "timer:finished")
+        self.assertNotIn("calendar", [a.kind for a in self.model.queue()])
 
     def test_prism_pulses_are_opt_in_and_persist(self):
         older_state = self.model.snapshot()
@@ -175,6 +219,34 @@ class ModelTests(unittest.TestCase):
             self.assertTrue(restored.timer.finished)
             self.assertEqual([a.kind for a in restored.alerts], ["timer"])
             self.assertEqual(restored.sessions, {})
+
+    def test_restart_uses_the_checkpoint_after_a_wall_clock_change(self):
+        elapsed = Clock()
+        self.model = Model(self.clock, timer_clock=elapsed)
+        self.start()
+        elapsed.now += 15
+        self.clock.now += 3600
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "state.json"
+            save_state(path, self.model)
+            timer = json.loads(path.read_text(encoding="utf-8"))["timer"]
+            self.assertEqual((timer["anchor"], timer["value"]), (self.clock(), 45))
+            self.clock.now += 8
+            elapsed.now = 1  # The OS uptime can reset after a reboot.
+            restored = load_state(path, self.clock, timer_clock=elapsed)
+            self.assertEqual(restored.timer_reading(), 37)
+            self.clock.now -= 7200
+            elapsed.now += 7
+            self.assertEqual(restored.timer_reading(), 30)
+
+    def test_legacy_running_timer_recovers_from_its_original_wall_anchor(self):
+        legacy = self.model.snapshot()
+        legacy["timer"].update(mode="up", value=12, anchor=980, running=True)
+        elapsed = Clock()
+        restored = Model.restore(legacy, self.clock, timer_clock=elapsed)
+        self.assertEqual(restored.timer_reading(), 32)
+        elapsed.now += 6
+        self.assertEqual(restored.timer_reading(), 38)
 
     def test_acknowledged_completion_does_not_return_after_restart(self):
         self.start()

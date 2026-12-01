@@ -29,6 +29,10 @@ shows the pending count for a real name alert.
 **INPUT NEEDED** marks a live structured Codex question. It uses the
 attention artwork. **INPUT TEST** remains available for simulated activity.
 
+**CALENDAR TEST** shows the simulated calendar notice using the attention
+artwork. Older firmware with alert-count support still displays its pending
+count. The companion checks for the label before it sends it.
+
 **Pulse prism on priority alerts** adds a repeated double pulse for
 name alerts and a slower brightness cycle for timer completion.
 The option starts off. Pulses run while the alert is at the front of the
@@ -45,11 +49,24 @@ existing firmware. The image header is generated from the bundled artwork and
 is not checked in. To regenerate the checked-in square sprites after changing
 their drawing, run `python firmware/prism_test/draw_symbols.py` before building
 the header.
+Use `python firmware/prism_test/draw_usage.py` to redraw both **Be back later**
+strips. The character artwork uses Georgia Bold for the sign. Set
+`DESKBUDDY_SIGN_FONT` to its font file on systems without the Windows font path.
 
 On this PC the project's isolated Arduino configuration is at
 `.local/arduino-cli.yaml`; it is separate from the IDE's own configuration.
 The display configuration is adapted from the MIT-licensed
 [joebentham/desk-buddy](https://github.com/joebentham/desk-buddy).
+
+After the first USB install, enable wireless updates from **View → Prism
+firmware…** while the paired prism is still on USB. Use the compiled application
+`prism_test.ino.bin` for Wi-Fi updates. The updater uses its own secret enrolled
+over USB, authenticates each install with a fresh challenge, and verifies the
+image before selecting the inactive application slot for the next boot.
+The previous firmware can remain bootable for rollback, and the new firmware
+confirms its first boot after the display starts and Wi-Fi reconnects. Keep
+the USB connection available for recovery if the prism cannot come online.
+[Espressif OTA and rollback](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/system/ota.html)
 
 ## Setup and orientation
 
@@ -131,9 +148,12 @@ After setting up Wi-Fi, run `python firmware/prism_test/pair_prism.py <device-ip
 with the USB cable connected. This saves a random pairing key on the prism and
 in the ignored local file `.local/prism.json`. Start the desktop app afterward;
 it reports connection status and sends state and timer snapshots, with a
-heartbeat at least every five seconds. Restart the companion after flashing
-so it detects the firmware's capabilities. On count-capable firmware, the
-footer displays the total pending alerts when there is a notice to acknowledge.
+heartbeat every five seconds while the link is healthy. After a failed
+exchange, the companion waits five seconds before retrying. On reconnect it
+checks capabilities again and sends the latest state. Restart the companion
+after flashing so it detects the firmware's capabilities. On count-capable
+firmware, the footer displays the total pending alerts when there is a notice
+to acknowledge.
 The count includes the current notice, groups repeats, and displays
 `99+ ALERTS` at 100 or more. Older companions and firmware still exchange
 status and timer updates.
@@ -150,6 +170,13 @@ the timer continues.
 Current firmware labels the local Codex pilot's activity as `CODEX WORKING`,
 `CODEX READY`, or `CODEX INTERRUPTED`. These use the existing status artwork
 and work alongside the timer and alert count.
+
+Firmware advertising `CAPS USAGE` → `OK USAGE` also accepts the usage warning
+and closed labels, with separate test labels. The existing motion flag plays
+the **Be back later** animation once for those states. Character and symbol views then
+hold their final frame. Usage updates carry a state label without account
+identifiers or remaining percentages. USB `USAGE?` reports the current
+zero-based animation frame and the total frame count.
 
 Finished replies move to a green square at the upper right after 15 seconds.
 The square shows a number for multiple unread finished replies. Acknowledge

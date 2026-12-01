@@ -25,11 +25,12 @@ def verify_ui():
     from tkinter import ttk
     from types import SimpleNamespace
     from unittest.mock import patch
-    from deskbuddy.app import App
+    from deskbuddy.app import App, px
     from deskbuddy.codex_activity import ActivityScope
     from deskbuddy.model import load_state
     from deskbuddy.name_listener import NameAlertSettings
     from deskbuddy.schedule_settings import read_schedule
+    from deskbuddy.symbols import exhausted_frame_ms
     with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory:
         root = tk.Tk()
         root.withdraw()
@@ -51,6 +52,22 @@ def verify_ui():
         assert app.alert_count.cget('text') == '0 pending alerts'
         assert app.compact_badge.cget('text').startswith('0 pending alerts')
         app.clear_simulations()
+        app.cycle_usage_test()
+        assert "8% remaining" in app.buddy_status.cget("text")
+        assert "8% remaining" in app.compact_badge.cget("text")
+        app.cycle_usage_test()
+        assert "Test · Codex out of usage" == app.compact_status.cget("text")
+        last_frame = len(exhausted_frame_ms())
+        assert any(role == "exhausted" and frame == last_frame for role, _, frame in app.buddy._symbol_images)
+        app.view_choice.set("Character")
+        app.choose_view()
+        frames = app.pet.frames("exhausted", px(216))
+        assert len(frames) == last_frame + 1 == 17
+        assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(frames[-1])
+        app.cycle_usage_test()
+        assert app.buddy.last_mood == "idle"
+        app.view_choice.set("Symbol")
+        app.choose_view()
         now = [app.model.clock()]
         app.model.clock = lambda: now[0]
         app.simulate('question')

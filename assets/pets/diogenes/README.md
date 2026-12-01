@@ -12,6 +12,10 @@ green laurel for ready/finished, and violet chevrons/spirals for a name alert.
 The resting face is preserved across the status treatments. Text and badges
 identify the status as well as the pot design.
 
+The out-of-usage animation uses a rounder pot opening as a shared layer.
+Diogenes ducks inside and hangs a **Be back later** sign. The square symbol
+has a matching sign. Both styles share the timing in the appearance manifest.
+
 `appearance.json` contains only relative asset paths. It has no account ID, pet
 record ID or private Library URL. The app does not update or synchronize a remote pet.
 
@@ -28,9 +32,9 @@ record ID or private Library URL. The app does not update or synchronize a remot
   main and floating windows at 250% Windows display scaling.
 
 Original exports, production intermediates, Library archives and private pet
-records remain outside the published Git files. A still has been tested on the
-physical prism; animated playback has not. The full animated pet and the desktop status skins are separate
-assets; this is not an animated set of all four pot treatments.
+records remain outside the published Git files. The full animated pet and
+the per-status artwork are separate assets. The prism includes the
+out-of-usage animation alongside the status stills.
 
 See [pet loading and role mapping](../../../docs/PETS.md) and the separate
 [artwork license](LICENSE-ART.md).

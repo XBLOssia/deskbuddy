@@ -15,9 +15,9 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 - Optional exported Codex pet PNG artwork via `--pet-sheet`; `--default-buddy` restores the original robot. See [pet integration](PETS.md).
 - A 240-by-240 artwork preview for the ESP32-S3-LCD-1.3 prism.
 - A real countdown or count-up timer, a time bar, pause, resume and reset.
-- Persistent visual alerts. Name calls and timer completion share the top tier
-  and appear in arrival order. A new reply can briefly take the foreground
-  before returning to a blocking request or the current activity.
+- Persistent visual alerts. Name calls, timer completion and the calendar test
+  share the top tier and appear in arrival order. A new reply can briefly take
+  the foreground before returning to a blocking request or the current activity.
 - Two independent simulated AI sessions, unread reply counters and interrupt states.
 - A movable, always-on-top floating view. Open it with the button or Ctrl+M.
 - Keyboard shortcuts while either app window is focused: F1 tests a name alert; F2 shows working; F3 requests approval; F4 shows a ready reply.
@@ -29,7 +29,9 @@ one entry and use **Resolve test input** to resume just that simulated session.
 **Acknowledge notice** hides the notice. The waiting test request stays in
 the queue until resolved. Live requests are handled in the originating client.
 
-**Reset** clears only the timer and its completion notice. **Clear test signals** clears simulated AI and name activity, leaving a real timer and its notices intact. Repeated name tests coalesce into one notice with a count.
+**Reset** clears only the timer and its completion notice. **Clear test signals**
+clears simulated AI, name and calendar activity, leaving a real timer and its
+notices intact. Repeated name tests coalesce into one notice with a count.
 
 Finished replies get 15 seconds in the foreground from arrival. The newest
 reply takes precedence if several arrive close together. After that window an
@@ -41,9 +43,46 @@ same queue to review replies while another notice is on screen.
 
 ## Real and simulated inputs
 
-The timer is functional. The manually triggered AI states and name alerts are
-labeled tests. Live Codex activity and microphone alerts have their own labels.
-The floating window is a regular interactive window.
+The timer is functional. Manually triggered AI states, name alerts and calendar
+alerts are labeled tests. Live Codex activity and microphone alerts have their
+own labels. The floating window is a regular interactive window.
+
+### Calendar alert test
+
+Choose **Test calendar alert** under **Try the signals** to add a simulated
+calendar event to both companion views. It shares the highest priority with
+name calls and timer completions and stays queued until acknowledged. A
+compatible prism shows **CALENDAR TEST**.
+
+### Google Calendar sync
+
+Install the optional tools for the source launcher.
+
+```powershell
+python -m pip install --target .local/calendar-tools google-auth-oauthlib==1.5.0
+```
+
+In Google Cloud, enable the Calendar API, configure consent, and download the
+JSON for a **Desktop app** OAuth client. Keep the downloaded file outside the
+repository or in its ignored `.local` folder. For a personal account, use an
+external consent screen with your account added as a test user if the app is
+in testing. See the [Google Calendar Python quickstart](https://developers.google.com/workspace/calendar/api/quickstart/python).
+
+In Desk Buddy, open **View → Google Calendar…**, choose **Connect…**, and
+select that JSON file. Sign in and grant both read-only permissions in your
+browser. Pick one or more calendars with **Space** or a click on each row, then
+choose **Save calendars**. The window lists upcoming timed events and can
+refresh the calendar picker or sync immediately.
+
+Desk Buddy queries events from the saved selection once a minute. A timed
+event raises one **Calendar event** alert at its start, with a two-minute
+window for a delayed sync. All-day events stay out of the alert queue. Shared
+copies of the same event at the same time coalesce. The prism receives the
+generic label and alert count.
+
+Windows encrypts the connection and selection under your account in the local
+settings folder. Event titles stay in the companion's memory. **Disconnect**
+removes the saved connection and stops syncing on this PC.
 
 ### Local name alerts
 
@@ -72,7 +111,11 @@ opening a microphone. Use **Match confidence** to tune sensitivity and
 phrase contains the same recognized words as the name.
 
 The included setup uses an English speech model. Real-room misses, false
-alerts and response time still need testing. This input captures a microphone.
+alerts and response time still need testing. **Listening · no signal** means
+the input has delivered three seconds of digital silence. Some muted devices
+send nonzero samples and may still show **Listening**. If audio frames stop
+arriving, Desk Buddy closes the stream and reports the interruption. Reconnect
+the microphone if needed and choose **Start listening** to reopen the input.
 Direct meeting and headphone audio capture is a separate roadmap item.
 
 ### Local Codex pilot
@@ -137,12 +180,59 @@ turn and `CODEX READY` with one pending alert after the reply.
 
 Simulated sessions and name alerts do not survive a restart. Timer state does: a running countdown continues to elapse while the application is closed or the PC sleeps. An overdue timer shows its completion notice when the app next opens or resumes. A paused timer remains paused. There is no notification while the app is closed. Closing the main window also closes the floating view; minimizing the main window leaves the floating view available.
 
-Timer anchors use the PC's wall clock, allowing recovery across app restarts and sleep. Changing the system clock affects a running timer. The application does not yet compensate for manual clock changes. The count-up bar fills against the entered duration as a reference; count-up does not stop automatically.
+While Desk Buddy is open, running countdowns and count-ups use the Windows elapsed-time clock. They include time asleep and keep their pace if the system clock changes. Restart recovery uses the PC's clock, so changing it while Desk Buddy is closed can affect the restored reading. The count-up bar fills against the entered duration and keeps counting after the bar fills.
+[Windows performance counter documentation](https://learn.microsoft.com/en-us/windows/win32/sysinfo/acquiring-high-resolution-time-stamps)
 
 Saved files are validated before loading and replaced atomically when saving. If a file cannot be loaded, the original is kept, a notice appears in the footer, and that run does not overwrite it. Stop the app and move the invalid file aside to create fresh state.
 
 If you pass a custom `--state` path, put it in a private data directory.
 Desk Buddy stores the profile settings and imported pets beside that file.
+
+### Codex usage warnings
+
+With local Codex activity enabled, Desk Buddy checks the signed-in local Codex
+profile on PATH at startup and every two minutes. Usage applies to the account
+across all watch scopes. The companion warns when any active general Codex
+window has 10% or less remaining. It shows **Codex out of usage** when Codex
+reports a usage block, and it returns to the normal display after a successful
+check shows recovery. Where Codex reports available credits, Desk Buddy can
+show that the included usage has run out while credits are still available.
+The app keeps the current result in memory and sends only the usage state to
+the paired prism. The read uses its own short-lived connection and works
+without the experimental shared approval setup.
+
+Click **Cycle usage test** to show the warning, show the closing animation,
+then return to live usage. Diogenes ducks inside his pot and hangs a
+**Be back later** sign, which also appears in the square symbol view.
+The desktop and floating views show the warning
+alongside other status text. On updated prism firmware the warning can use the
+status label when no Codex work or alert is in front. Existing foreground
+alerts still take priority over the closed state. **Gentle animation** plays
+the closing motion once. With that setting off, the display shows the final
+pose immediately.
+
+## Windows tray
+
+Choose **View → Hide main window to tray** to keep the timer, prism connection
+and any active listening sessions running in the background. An open floating
+view stays available. Select the Desk Buddy icon in the Windows notification
+area or choose **Open Desk Buddy** from its menu to restore the main window.
+Choose **Quit Desk Buddy** to save state and exit.
+
+Enable **View → Start at Windows sign-in** to launch Desk Buddy in the tray
+when you sign in. The option starts off and applies to your Windows account.
+Uncheck it in the same menu to remove the sign-in entry. Use the tray icon to
+open the companion after sign-in. If Windows cannot show the tray icon,
+Desk Buddy opens its main window instead. If you move the checkout or portable
+executable, turn the option off and back on from the new location.
+
+The Windows executable includes tray support. For the Python launcher, install
+the optional [pystray package](https://pystray.readthedocs.io/en/latest/usage.html)
+into the project's ignored tools directory.
+
+```powershell
+python -m pip install --target .local/tray-tools pystray==0.19.5
+```
 
 ## Experimental approvals from a shared App Server
 
@@ -180,6 +270,19 @@ reconnects automatically. An unauthenticated loopback listener still exposes
 the full App Server API to local programs. Use it only for a bounded test.
 The override is scoped to the launch environment.
 [Codex App Server transports and authentication](https://learn.chatgpt.com/docs/app-server#protocol)
+
+## Wireless prism firmware updates
+
+Install the update-capable prism firmware over USB once. With the prism paired
+and its data cable connected, open **View → Prism firmware…**, enter the USB
+port, and click **Enable over USB**. The app saves a separate per-prism update
+key beside its local settings.
+
+For later updates, open the same window, choose the Desk Buddy application
+image `prism_test.ino.bin`, and confirm. Desk Buddy verifies the file and the
+prism, sends it over Wi-Fi, and checks that the prism comes back on the new
+firmware. The prism keeps its Wi-Fi and display settings across the restart.
+See the [firmware build instructions](../firmware/prism_test/README.md#build-and-upload).
 
 ## Hardware direction
 

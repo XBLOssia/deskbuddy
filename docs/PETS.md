@@ -83,6 +83,7 @@ is manual; the app does not update or synchronize any remote pet record.
 | AI input needed | 6, waiting | Expectant attention pose |
 | Name alert | 6, waiting | Attention pose with a distinct label and app color |
 | Reply ready / timer finished | 8, review | A checking pose; the label distinguishes the event |
+| Codex out of usage | Custom closing skin, or idle with a CLOSED sign | Ordinary Codex work is blocked by usage limits |
 
 A review pose does not imply that work has passed review. V2 look directions are
 included in the sheet but are not used by this desktop reader yet.
@@ -100,7 +101,8 @@ Paths are relative to the manifest. A status override can be either a prepared
     "working": "skins/working.png",
     "attention": "skins/attention.png",
     "done": "skins/done.png",
-    "name": "skins/name.png"
+    "name": "skins/name.png",
+    "exhausted": "skins/exhausted.png"
   }
 }
 ```
@@ -109,6 +111,15 @@ Diogenes's white/cobalt default uses the animated V2 sheet. The four status pot
 treatments are static cells with the same resting face, scale and baseline.
 They do not animate or recolor his face. See the [artwork notes](../assets/pets/diogenes/README.md)
 and [separate image license](../assets/pets/diogenes/LICENSE-ART.md).
+
+An `exhausted` override can also be a horizontal strip of up to 24
+`192 by 208` cells. Desk Buddy plays it once if gentle animation is enabled
+and holds the last frame until the state clears. The optional
+`exhausted_frame_ms` array sets a duration of 40 to 5,000 milliseconds for
+each frame before the final pose. The default is 200 milliseconds per frame.
+Diogenes ducks inside his pot and hangs a **Be back later** sign. The bundled
+symbol view hangs a matching sign. Imported pets without an override keep
+their idle artwork with a CLOSED sign.
 
 ## Verification and limits
 
@@ -121,5 +132,5 @@ direction review. The public export has the exact validated file hash recorded
 in its artwork notes. Private pet IDs, Library records and production archives
 are not required to run the app and are excluded from the published Git files.
 
-There is no prism export or firmware player yet. Desktop rendering does not
-establish physical-device playback, viewing-distance legibility or compatibility.
+The test firmware bundles Diogenes and the symbol artwork. Pet Library imports
+are currently desktop-only.

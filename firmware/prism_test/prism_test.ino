@@ -4,6 +4,7 @@
 #include <Preferences.h>
 #include <math.h>
 #include "pet.h"
+#include "prism_update.h"
 
 // Display configuration adapted from joebentham/desk-buddy (MIT).
 class PrismDisplay : public lgfx::LGFX_Device {
@@ -54,6 +55,9 @@ bool scheduledBrightness = false, manualOverride = false;
 uint8_t scheduledLevel = 100;
 String scheduledSlot;
 bool symbolView = false;
+bool usageAnimation = false;
+uint32_t usageStarted = 0;
+uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
 
 constexpr uint32_t brightnessDuty(uint8_t percent) {
   uint32_t duty = (uint32_t(percent) * percent * BACKLIGHT_PWM_MAX + 5000) / 10000;
@@ -84,8 +88,17 @@ bool isNameState(const String &value) {
   return value == "NAME TEST" || value == "NAME ALERT";
 }
 
-bool isInputState(const String &value) {
-  return value == "INPUT TEST" || value == "INPUT NEEDED";
+bool isAttentionState(const String &value) {
+  return value == "INPUT TEST" || value == "INPUT NEEDED" ||
+         value == "CALENDAR TEST" || value == "CALENDAR EVENT";
+}
+
+bool isUsageExhausted(const String &value) {
+  return value == "CODEX OUT OF USAGE" || value == "USAGE OUT TEST";
+}
+
+bool isUsageState(const String &value) {
+  return isUsageExhausted(value) || value == "CODEX NEAR LIMIT" || value == "USAGE LOW TEST";
 }
 
 bool writeBacklight(uint8_t percent) {
@@ -224,7 +237,8 @@ void startNetworkTrial(const String& config) {
 }
 
 void drawFooter() {
-  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : isInputState(state) || isNameState(state) ? TFT_ORANGE : TFT_CYAN;
+  bool attentionColor = isAttentionState(state) || isNameState(state) || isUsageState(state);
+  uint16_t color = state == "OFFLINE" ? TFT_DARKGREY : attentionColor ? TFT_ORANGE : TFT_CYAN;
   display.fillRect(0, 208, 240, 32, TFT_BLACK);
   display.setTextColor(color, TFT_BLACK);
   if (pendingAlerts) {
@@ -237,7 +251,7 @@ void drawFooter() {
     display.drawString(badge, 224, 215, 2);
   } else {
     display.setTextDatum(middle_center);
-    display.drawString(state, 120, 213, 1);
+    display.drawString(state, 120, isUsageState(state) ? 215 : 213, isUsageState(state) ? 2 : 1);
   }
   if (phase != "N" && state != "OFFLINE") {
     char clock[32];
@@ -264,12 +278,24 @@ void drawReplyBadge() {
   }
 }
 
+void drawUsageFrame() {
+  const UsageFrame &image = symbolView ? symbol_exhausted[usageFrame] : pet_exhausted[usageFrame];
+  if (symbolView) {
+    display.drawPng(image.data, image.size, 16, 0);
+  } else {
+    display.drawJpg(image.data, image.size, 24 + USAGE_PET_PATCH_X, USAGE_PET_PATCH_Y);
+  }
+}
+
 void drawPet() {
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
-  if (symbolView && (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING"))
+  if (isUsageExhausted(state)) {
+    if (!symbolView) display.drawJpg(pet_exhausted_base, sizeof(pet_exhausted_base), 24, 0);
+    drawUsageFrame();
+  } else if (symbolView && (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING"))
     display.drawPng(symbol_working, sizeof(symbol_working), 16, 0);
-  else if (symbolView && isInputState(state))
+  else if (symbolView && isAttentionState(state))
     display.drawPng(symbol_attention, sizeof(symbol_attention), 16, 0);
   else if (symbolView && isNameState(state))
     display.drawPng(symbol_name, sizeof(symbol_name), 16, 0);
@@ -279,7 +305,7 @@ void drawPet() {
     display.drawPng(symbol_idle, sizeof(symbol_idle), 16, 0);
   else if (state == "WORKING TEST" || state == "CODEX WORKING" || state == "TIMER RUNNING")
     display.drawJpg(pet_working, sizeof(pet_working), 24, 0);
-  else if (isInputState(state))
+  else if (isAttentionState(state))
     display.drawJpg(pet_attention, sizeof(pet_attention), 24, 0);
   else if (isNameState(state))
     display.drawJpg(pet_name, sizeof(pet_name), 24, 0);
@@ -298,6 +324,7 @@ bool digitsOnly(const String& value) {
 }
 
 void handleCommand(const String& line) {
+  if (handlePrismUpdateUsb(line, prefs)) return;
   if (line.startsWith("W\t")) {
     int tab = line.indexOf('\t', 2);
     if (tab < 0) { Serial.println("ERR invalid setup"); return; }
@@ -347,6 +374,8 @@ void handleCommand(const String& line) {
                         String(isIdleSleeping(millis()) ? 1 : 0) + " " + String(drivenBrightness));
   } else if (line == "STATE?") {
     Serial.println("OK " + state);
+  } else if (line == "USAGE?") {
+    Serial.println("OK USAGE " + String(usageFrame) + " " + String(USAGE_FRAME_COUNT));
   } else if (line == "BRSTATE") {
     if (!brightnessReady) Serial.println("ERR backlight unavailable");
     else Serial.println("OK " + String(brightness) + " " + String(actualBrightness) + " " +
@@ -417,9 +446,11 @@ void setup() {
     WiFi.begin(ssid.c_str(), prefs.getString("pass", "").c_str());
   }
   server.begin();
+  beginPrismUpdates(prefs);
   Serial.println("Desk Buddy display test ready");
 }
 void loop() {
+  pollPrismUpdates();
   if (networkTrial && millis() - trialStarted > 45000) restoreNetwork();
   while (Serial.available()) {
     char c = Serial.read();
@@ -449,6 +480,12 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS INPUT") {
         client.println("OK INPUT"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS CALENDAR") {
+        client.println("OK CALENDAR"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS USAGE") {
+        client.println("OK USAGE"); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.substring(tab + 1) == "CAPS BADGE") {
         client.println("OK V7"); client.stop(); incoming = ""; break;
       }
@@ -466,6 +503,7 @@ void loop() {
       bool badgeProtocol = version == "V7" || sleepProtocol;
       bool countProtocol = version == "V6" || badgeProtocol;
       bool mayPulse = isNameState(next) || next == "TIMER DONE";
+      bool mayAnimate = isUsageExhausted(next);
       int t9 = t8 < 0 ? -1 : incoming.indexOf('\t', t8 + 1);
       int t10 = t9 < 0 ? -1 : incoming.indexOf('\t', t9 + 1);
       int t11 = t10 < 0 ? -1 : incoming.indexOf('\t', t10 + 1);
@@ -480,15 +518,18 @@ void loop() {
         (t12 > t11 && digitsOnly(sleepText) && sleepText.length() <= 4 &&
          sleepText.toInt() <= MAX_IDLE_SLEEP_MINUTES) : t12 < 0;
       bool pulses = mayPulse && (version == "V5" || pulseFlag == "1");
+      // The existing motion bit requests a one-shot animation for this state.
+      bool animateUsage = mayAnimate && pulseFlag == "1";
       bool withView = version == "V4" || pulses || countProtocol;
       String fractionText = (version == "V3" || withView) && t6 > t5 ? incoming.substring(t5 + 1, t6) : incoming.substring(t5 + 1);
       bool allowed = next == "IDLE" || next == "WORKING TEST" || next == "TIMER RUNNING" ||
-                     isInputState(next) || isNameState(next) || next == "TIMER DONE" || next == "REPLY TEST" ||
-                     next == "CODEX WORKING" || next == "CODEX READY" || next == "CODEX INTERRUPTED";
+                     isAttentionState(next) || isNameState(next) || next == "TIMER DONE" || next == "REPLY TEST" ||
+                     next == "CODEX WORKING" || next == "CODEX READY" || next == "CODEX INTERRUPTED" ||
+                     (countProtocol && isUsageState(next));
       bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
                         nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
       bool validExtension = countProtocol ?
-        (t9 > t8 && t10 > t9 && (pulseFlag == "0" || (pulseFlag == "1" && mayPulse)) &&
+        (t9 > t8 && t10 > t9 && (pulseFlag == "0" || (pulseFlag == "1" && (mayPulse || mayAnimate))) &&
          digitsOnly(countText) && countText.length() <= 3 && countText.toInt() <= 100 &&
          (badgeProtocol ? (t11 > t10 && digitsOnly(replyText) && replyText.length() <= 3 &&
                            replyText.toInt() <= countText.toInt() && validSleep) : t11 < 0)) :
@@ -519,6 +560,12 @@ void loop() {
         lastMessage = millis();
         bool changed = state != next;
         if (changed || alertPulses != pulses) pulseStarted = lastMessage;
+        bool usageMotionChanged = usageAnimation != animateUsage;
+        if (changed || usageMotionChanged) {
+          usageAnimation = animateUsage;
+          usageStarted = lastMessage;
+          usageFrame = usageAnimation ? 0 : USAGE_FRAME_COUNT - 1;
+        }
         unsigned long nextSeconds = secondsText.toInt();
         int nextFraction = fractionText.toInt();
         unsigned int nextPending = countText.toInt(), nextReplies = replyText.toInt();
@@ -534,7 +581,7 @@ void loop() {
         state = next; phase = nextPhase; seconds = nextSeconds; fraction = nextFraction;
         pendingAlerts = nextPending;
         parkedReplies = nextReplies;
-        if (changed || viewChanged || (badgeChanged && !parkedReplies)) {
+        if (changed || viewChanged || usageMotionChanged || (badgeChanged && !parkedReplies)) {
           drawPet();
         } else {
           if (badgeChanged) drawReplyBadge();
@@ -551,10 +598,21 @@ void loop() {
   if (state != "OFFLINE" && millis() - lastMessage > 20000) {
     state = "OFFLINE";
     alertPulses = false;
+    usageAnimation = false;
     pendingAlerts = 0;
     parkedReplies = 0;
     restartIdleTimer(millis());
     drawPet();
+  }
+  if (usageAnimation && usageFrame < USAGE_FRAME_COUNT - 1) {
+    uint32_t elapsed = millis() - usageStarted;
+    uint8_t nextFrame = usageFrame;
+    while (nextFrame < USAGE_FRAME_COUNT - 1 && elapsed >= USAGE_FRAME_ENDS[nextFrame]) ++nextFrame;
+    if (nextFrame != usageFrame) {
+      usageFrame = nextFrame;
+      drawUsageFrame();
+      if (symbolView) drawReplyBadge();
+    }
   }
   updateDisplayBrightness(millis());
   delay(10);

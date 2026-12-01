@@ -11,8 +11,13 @@ from .model import MAX_IDLE_SLEEP_MINUTES
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
 NAME_STATES = {"NAME TEST", "NAME ALERT"}
-STATES = {"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"} | CODEX_STATES | NAME_STATES
+CALENDAR_STATES = {"CALENDAR TEST", "CALENDAR EVENT"}
+EXHAUSTED_STATES = {"CODEX OUT OF USAGE", "USAGE OUT TEST"}
+USAGE_STATES = EXHAUSTED_STATES | {"CODEX NEAR LIMIT", "USAGE LOW TEST"}
+STATES = ({"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"}
+          | CODEX_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES)
 MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
+LINK_INTERVAL_SECONDS = 5
 
 def display_state(model, attention=None):
     current = (attention or model.attention()).foreground
@@ -23,19 +28,26 @@ def display_state(model, attention=None):
             return "NAME TEST" if current.simulated else "NAME ALERT"
         if current.kind == "input":
             return "INPUT TEST" if current.simulated else "INPUT NEEDED"
+        if current.kind == "calendar":
+            return "CALENDAR TEST" if current.simulated else "CALENDAR EVENT"
         return {"reply": "REPLY TEST", "timer": "TIMER DONE"}[current.kind]
     working, waiting, _ = model.counts()
     if waiting:
         return "INPUT TEST"
+    usage = model.codex_usage
+    if usage and usage.level == "exhausted":
+        return usage.prism_label
     if any(s.status == "working" and not s.simulated for s in model.sessions.values()):
         return "CODEX WORKING"
     if working:
         return "WORKING TEST"
     if not model.timer.running and any(s.status == "interrupted" and not s.simulated for s in model.sessions.values()):
         return "CODEX INTERRUPTED"
+    if usage and usage.level == "near":
+        return usage.prism_label
     return "TIMER RUNNING" if model.timer.running else "IDLE"
 
-def display_snapshot(model, started, attention=None, now=None):
+def display_snapshot(model, started, attention=None, now=None, *, timer_value=None):
     now = model.clock() if now is None else now
     attention = attention or model.attention(now)
     state = display_state(model, attention)
@@ -44,7 +56,7 @@ def display_snapshot(model, started, attention=None, now=None):
     timer = model.timer
     if not started:
         return (state, 'N', 0, 0, pending, parked)
-    reading = timer.reading(now)
+    reading = model.timer_reading() if timer_value is None else timer_value
     seconds = min(3_599_999, max(0, math.ceil(reading)))
     # Match the displayed whole second and avoid sending five updates per second.
     fraction = max(0, min(1000, round(1000 * seconds / timer.duration)))
@@ -70,10 +82,13 @@ class PrismLink:
         self.schedule = None
         self.display_mode = None
         self.alert_pulses = False
+        self.usage_animation = False
         self.idle_sleep_minutes = 0
         self.idle_sleep_supported = None
         self.name_label_supported = None
         self.input_label_supported = None
+        self.calendar_label_supported = None
+        self.usage_label_supported = None
         self.lock = threading.Lock()
         self.status = "Connecting"
         self.stop_event = threading.Event()
@@ -134,6 +149,13 @@ class PrismLink:
         if changed:
             self.wake.set()
 
+    def set_usage_animation(self, enabled):
+        with self.lock:
+            changed = self.usage_animation != enabled
+            self.usage_animation = enabled
+        if changed:
+            self.wake.set()
+
     def set_idle_sleep(self, minutes):
         if type(minutes) is not int or not 0 <= minutes <= MAX_IDLE_SLEEP_MINUTES:
             raise ValueError("Invalid prism idle sleep timeout.")
@@ -155,6 +177,8 @@ class PrismLink:
                 if not chunk:
                     break
                 response += chunk
+            if not response.endswith(b"\n"):
+                raise OSError("incomplete prism response")
             return response.strip()
 
     def run(self):
@@ -175,6 +199,7 @@ class PrismLink:
                     schedule = self.schedule
                     display_mode = self.display_mode
                     pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
+                    animate_usage = self.usage_animation and state in EXHAUSTED_STATES
                     idle_minutes = self.idle_sleep_minutes
                 if idle_minutes and supports_sleep is None:
                     if supports_count:
@@ -212,6 +237,23 @@ class PrismLink:
                         self.input_label_supported = labels == b"OK INPUT"
                     if not self.input_label_supported:
                         state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                if state in CALENDAR_STATES:
+                    if self.calendar_label_supported is None:
+                        labels = self.exchange(f"{self.key}\tCAPS CALENDAR\n") if supports_count else b"ERR"
+                        if labels not in (b"OK CALENDAR", b"ERR"):
+                            raise OSError("unexpected prism calendar-alert response")
+                        self.calendar_label_supported = labels == b"OK CALENDAR"
+                    if not self.calendar_label_supported:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                if state in USAGE_STATES:
+                    if self.usage_label_supported is None:
+                        labels = self.exchange(f"{self.key}\tCAPS USAGE\n") if supports_count else b"ERR"
+                        if labels not in (b"OK USAGE", b"ERR"):
+                            raise OSError("unexpected prism usage response")
+                        self.usage_label_supported = labels == b"OK USAGE"
+                    if not self.usage_label_supported:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                        animate_usage = False
                 if parked and supports_count and supports_badge is None:
                     badge_cap = self.exchange(f"{self.key}\tCAPS BADGE\n")
                     if badge_cap not in (b"OK V7", b"ERR"):
@@ -223,7 +265,7 @@ class PrismLink:
                     version = 'V8' if supports_sleep else 'V7' if supports_badge else 'V6' if supports_count else 'V5' if pulses else 'V4'
                     fields = f"{level}\t{slot}\t{mode}"
                     if supports_count:
-                        fields += f"\t{int(pulses)}\t{pending}"
+                        fields += f"\t{int(pulses or animate_usage)}\t{pending}"
                     if supports_badge:
                         fields += f"\t{parked}"
                     if supports_sleep:
@@ -247,8 +289,14 @@ class PrismLink:
                 self.idle_sleep_supported = None
                 self.name_label_supported = None
                 self.input_label_supported = None
+                self.calendar_label_supported = None
+                self.usage_label_supported = None
                 self.status = "Disconnected; retrying"
-            self.wake.wait(5)
+                # Keep the newest snapshot, but do not let updates interrupt
+                # the retry interval while the device is unreachable.
+                self.stop_event.wait(LINK_INTERVAL_SECONDS)
+                continue
+            self.wake.wait(LINK_INTERVAL_SECONDS)
 
     def close(self):
         self.stop_event.set()

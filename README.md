@@ -38,11 +38,21 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
   Listening starts only on request. See [name alert setup](docs/PROTOTYPE.md#local-name-alerts).
 - Optional **Prism sleep** turns the backlight off after an idle period. The default delay is five minutes.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
+- **Test calendar alert** previews how a calendar event shares the highest
+  alert priority with name calls and timer completion.
+- **View → Google Calendar…** connects read-only and syncs timed events from
+  the calendars you pick. See [Google Calendar setup](docs/PROTOTYPE.md#google-calendar-sync).
 - **View → Codex activity…** selects one thread, a project, or a Windows profile for the local
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
+- Codex usage warnings show when the signed-in account is near a limit.
+  Diogenes hangs a **Be back later** sign when Codex reports a usage block.
 - Experimental Codex approval alerts can show **Input needed** on the desktop
   and prism for chats on a shared local App Server. See [setup and limits](docs/PROTOTYPE.md#experimental-approvals-from-a-shared-app-server).
 - A movable, always-on-top floating view; open it with **Ctrl+M**.
+- **View → Hide main window to tray** keeps Desk Buddy running in the Windows
+  notification area. See [tray setup](docs/PROTOTYPE.md#windows-tray).
+- **View → Start at Windows sign-in** is opt-in and launches Desk Buddy in
+  the tray after you sign in.
 - Keyboard controls: **F1** name test, **F2** working, **F3** approval, **F4** ready reply, **F5** dismiss the current notice from either companion window.
 - Press **F6** to review and acknowledge individual alerts or resolve a waiting
   test request. Click the green badge to jump to a finished reply.
@@ -62,13 +72,15 @@ Pet-library synchronization is manual.
 
 ## Development status
 
-Tray integration and startup registration are planned.
 The experimental prism firmware displays Diogenes status artwork and a timer
 over paired local Wi-Fi. Choose character or enlarged-symbol view in the
 companion, and use **Prism setup…** beside the preview for device setup. The
 desktop can schedule brightness at fixed times or
 sunrise/sunset; the latter requires optional astronomy and time-zone data.
 See [prism setup and limitations](firmware/prism_test/README.md).
+
+The **View → Prism firmware…** dialog installs updates over Wi-Fi after one-time
+USB setup. See [wireless firmware updates](docs/PROTOTYPE.md#wireless-prism-firmware-updates).
 
 ChatGPT conversations are a separate roadmap item.
 Read the [prototype guide](docs/PROTOTYPE.md)

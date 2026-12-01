@@ -7,7 +7,7 @@ from pathlib import Path
 import time
 
 
-PRIORITY = {"name": 0, "timer": 0, "input": 1, "reply": 2}
+PRIORITY = {"name": 0, "timer": 0, "calendar": 0, "input": 1, "reply": 2}
 REPLY_FOREGROUND_SECONDS = 15
 INPUT_STATUSES = {"approval", "question"}
 DEFAULT_IDLE_SLEEP_MINUTES = 5
@@ -19,6 +19,14 @@ SESSION_LABELS = {
     "ready": "Reply ready",
     "interrupted": "Interrupted",
 }
+
+
+def elapsed_time():
+    # Windows monotonic time includes sleep. Use the suspend-aware clock on
+    # platforms where Python exposes it separately.
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
 
 
 @dataclass
@@ -70,13 +78,17 @@ class Timer:
 
 
 class Model:
-    def __init__(self, clock=time.time):
-        self.clock = clock
+    def __init__(self, clock=None, *, timer_clock=None):
+        self.clock = time.time if clock is None else clock
+        if timer_clock is None:
+            timer_clock = elapsed_time if clock is None else clock
+        self.timer_clock = timer_clock
         self.timer = Timer()
         self.alerts: list[Alert] = []
         self.sessions: dict[str, Session] = {}
         self.closed_codex_sessions: set[str] = set()
         self.seen_codex_turns: set[tuple[str, str]] = set()
+        self.codex_usage = None
         self.reduced_motion = True
         self.prism_pulses = False
         self.prism_idle_sleep = False
@@ -100,7 +112,7 @@ class Model:
         replies = [alert for alert in pending if alert.kind == "reply"]
         cutoff = now - REPLY_FOREGROUND_SECONDS
         parked = [alert for alert in replies if alert.created <= cutoff]
-        current = next((alert for alert in pending if alert.kind in ("name", "timer")), None)
+        current = next((alert for alert in pending if PRIORITY[alert.kind] == 0), None)
         if current is None:
             # A fresh reply may briefly interrupt a blocking input request.
             current = next((alert for alert in reversed(replies) if alert.created > cutoff), None)
@@ -126,6 +138,10 @@ class Model:
     def heard_name(self):
         self.notify("live:name", "name", "Someone may be calling you",
                     "Desk Buddy detected the configured name on the selected microphone.")
+
+    def test_calendar(self):
+        self.notify("demo:calendar", "calendar", "Calendar event",
+                    "This is a simulated calendar alert.", True)
 
     def update_session(self, session_id, label, turn, status):
         if status not in SESSION_LABELS:
@@ -226,10 +242,13 @@ class Model:
     def mood(self, attention=None):
         current = (attention or self.attention()).foreground
         if current:
-            return {"name": "name", "input": "attention", "timer": "done", "reply": "done"}[current.kind]
+            return {"name": "name", "input": "attention", "calendar": "attention",
+                    "timer": "done", "reply": "done"}[current.kind]
         working, waiting, _ = self.counts()
         if waiting:
             return "attention"
+        if self.codex_usage and self.codex_usage.level == "exhausted":
+            return "exhausted"
         return "working" if working or self.timer.running else "idle"
 
     def status(self, attention=None):
@@ -239,6 +258,8 @@ class Model:
         working, waiting, _ = self.counts()
         if waiting:
             return "Demo session still needs input"
+        if self.codex_usage and self.codex_usage.level == "exhausted":
+            return self.codex_usage.label
         if any(s.status == "working" and not s.simulated for s in self.sessions.values()):
             return "Codex is working"
         if working:
@@ -264,13 +285,17 @@ class Model:
         if self.timer.finished:
             raise ValueError("Reset the finished timer to start again.")
         if not self.timer.running:
-            self.timer.anchor = self.clock()
+            self.timer.anchor = self.timer_clock()
             self.timer.running = True
 
+    def timer_reading(self):
+        return self.timer.reading(self.timer_clock())
+
     def pause_timer(self):
-        self.tick()
+        now = self.timer_clock()
+        self.tick(now)
         if self.timer.running:
-            self.timer.value = self.timer.reading(self.clock())
+            self.timer.value = self.timer.reading(now)
             self.timer.anchor = None
             self.timer.running = False
 
@@ -279,23 +304,29 @@ class Model:
         self.timer = Timer(t.label, t.mode, t.duration, t.duration if t.mode == "down" else 0)
         self.acknowledge("timer:finished")
 
-    def tick(self):
+    def tick(self, now=None):
         t = self.timer
-        if t.running and t.mode == "down" and t.reading(self.clock()) <= 0:
+        if t.running and t.mode == "down" and t.reading(self.timer_clock() if now is None else now) <= 0:
             t.value, t.anchor, t.running, t.finished = 0, None, False, True
             self.notify("timer:finished", "timer", "Time is up", f"{t.label} · timer finished")
             return True
         return False
 
     def snapshot(self):
+        timer = asdict(self.timer)
+        if self.timer.running:
+            # Save a wall-clock checkpoint so the existing format still works
+            # across process restarts and PC reboots.
+            timer["value"] = self.timer_reading()
+            timer["anchor"] = self.clock()
         # Only timer completions persist. Codex and demo activity start fresh.
-        return {"version": 1, "timer": asdict(self.timer),
+        return {"version": 1, "timer": timer,
                 "alerts": [asdict(a) for a in self.alerts if a.kind == "timer" and not a.simulated],
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes}
 
     @classmethod
-    def restore(cls, data, clock=time.time):
+    def restore(cls, data, clock=None, *, timer_clock=None):
         if not isinstance(data, dict) or data.get("version") != 1:
             raise ValueError("Unsupported saved state")
         t = data.get("timer")
@@ -320,8 +351,11 @@ class Model:
         alerts = data.get("alerts", [])
         if not isinstance(alerts, list) or len(alerts) > 20:
             raise ValueError("Invalid saved alerts")
-        model = cls(clock)
+        model = cls(clock, timer_clock=timer_clock)
         model.timer = Timer(**t)
+        if model.timer.running:
+            elapsed = max(0, model.clock() - anchor)
+            model.timer.anchor = model.timer_clock() - elapsed
         for a in alerts:
             # Only actual timer completion notices are persisted in this prototype.
             if (not isinstance(a, dict) or a.get("key") != "timer:finished"
@@ -347,18 +381,20 @@ class Model:
         return model
 
 
-def load_state(path, clock=time.time):
+def load_state(path, clock=None, *, timer_clock=None):
     path = Path(path)
     if not path.exists():
-        return Model(clock)
+        return Model(clock, timer_clock=timer_clock)
     if path.stat().st_size > 1_000_000:
         raise ValueError("Saved state is too large")
-    return Model.restore(json.loads(path.read_text(encoding="utf-8")), clock)
+    return Model.restore(json.loads(path.read_text(encoding="utf-8")), clock, timer_clock=timer_clock)
 
 
-def save_state(path, model):
+def save_state(path, model, *, snapshot=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(model.snapshot(), indent=2, allow_nan=False), encoding="utf-8")
+    if snapshot is None:
+        snapshot = model.snapshot()
+    temporary.write_text(json.dumps(snapshot, indent=2, allow_nan=False), encoding="utf-8")
     temporary.replace(path)

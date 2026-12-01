@@ -9,6 +9,9 @@ codex-activity.json
 codex-endpoint.json
 prism.json
 brightness_schedule.json
+google-calendar.json
+client_secret*.json
+/credentials.json
 
 .venv/
 venv/
@@ -33,6 +36,7 @@ assets/pets/diogenes/skins/*
 !assets/pets/diogenes/skins/attention.png
 !assets/pets/diogenes/skins/done.png
 !assets/pets/diogenes/skins/name.png
+!assets/pets/diogenes/skins/exhausted.png
 !assets/pets/diogenes/skins/status-contact-sheet.png
 
 # Local artwork production helpers require the unpublished source material.

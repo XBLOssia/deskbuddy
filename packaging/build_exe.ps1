@@ -1,4 +1,4 @@
-param([switch]$Force, [switch]$Preview, [switch]$Stage, [switch]$WithNameAlerts)
+param([switch]$Force, [switch]$Preview, [switch]$Stage, [switch]$WithNameAlerts, [switch]$WithGoogleCalendar)
 
 $ErrorActionPreference = 'Stop'
 $project = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -12,9 +12,9 @@ if (-not $Stage -and (Test-Path -LiteralPath $output) -and -not $Force) {
 $assetFiles = @(
     'appearance.json', 'spritesheet.png', 'LICENSE-ART.md',
     'skins/default.png', 'skins/working.png', 'skins/attention.png',
-    'skins/done.png', 'skins/name.png',
+    'skins/done.png', 'skins/name.png', 'skins/exhausted.png',
     'symbols/idle.png', 'symbols/working.png', 'symbols/attention.png',
-    'symbols/done.png', 'symbols/name.png'
+    'symbols/done.png', 'symbols/name.png', 'symbols/exhausted.png'
 )
 $buildBase = Join-Path $project '.local/packaging'
 $runDir = Join-Path $buildBase ([IO.Path]::GetRandomFileName())
@@ -26,22 +26,29 @@ foreach ($file in $assetFiles) {
 }
 
 $toolPaths = @('.local/packaging-tools', '.local/solar-tools', '.local/timezone-tools',
-    '.local/hardware-tools', '.local/approval-tools')
+    '.local/hardware-tools', '.local/approval-tools', '.local/tray-tools')
 $nameArgs = @()
 if ($WithNameAlerts) {
     $toolPaths += '.local/name-alert-tools'
     $nameArgs = @('--collect-all', 'vosk', '--collect-all', '_sounddevice_data', '--hidden-import', 'sounddevice')
+}
+if ($WithGoogleCalendar) {
+    $toolPaths += '.local/calendar-tools'
 }
 $toolDirs = $toolPaths |
     ForEach-Object { Join-Path $project $_ } | Where-Object { Test-Path -LiteralPath $_ }
 $oldPythonPath = $env:PYTHONPATH
 try {
     $env:PYTHONPATH = (($toolDirs + @($project)) | Where-Object { $_ }) -join ';'
-    python -c "import PyInstaller, astral, tzdata, serial, websockets"
+    python -c "import PyInstaller, astral, tzdata, serial, websockets, pystray"
     if ($LASTEXITCODE -ne 0) { throw 'Missing build dependencies. See docs/WINDOWS-EXE.md.' }
     if ($WithNameAlerts) {
         python -c "import sounddevice, vosk"
         if ($LASTEXITCODE -ne 0) { throw 'Missing name alert dependencies. See docs/WINDOWS-EXE.md.' }
+    }
+    if ($WithGoogleCalendar) {
+        python -c "import google_auth_oauthlib.flow, google.auth.transport.requests"
+        if ($LASTEXITCODE -ne 0) { throw 'Missing Google Calendar dependencies. See docs/WINDOWS-EXE.md.' }
     }
     python -m PyInstaller --noconfirm --clean --onefile --windowed --name 'Desk Buddy' `
         --paths $project --distpath (Join-Path $runDir 'dist') --workpath (Join-Path $runDir 'work') `

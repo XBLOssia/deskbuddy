@@ -10,6 +10,7 @@ import secrets
 import hashlib
 import hmac
 from pathlib import Path
+import sys
 import tempfile
 import time
 import tkinter as tk
@@ -17,17 +18,24 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from zoneinfo import ZoneInfo
 
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
+from .calendar_window import open_calendar_window
 from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, save_state
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
+from .codex_usage import UsageMonitor, UsageReading
+from .google_calendar import GoogleCalendarSync
 from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
 from .prism import PrismLink, display_snapshot, load_pairing
+from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
-from .sprites import PetAppearance, PetSpriteSheet
+from .sprites import PetAppearance, PetSpriteSheet, closing_frame
+from .symbols import draw_symbol, exhausted_frame_ms
+from .startup import set_startup_enabled, startup_enabled
+from .tray import TrayNotReadyError, WindowsTray, load_tray_tools
 from .window_layout import ScrollPane, fit_window, maximize_or_restore
 
 
@@ -121,6 +129,8 @@ class Buddy(tk.Canvas):
         self.symbol_view = False
         self.last_mood = None
         self.animation_start = 0
+        self.animated_closing = False
+        self.closing_in_motion = False
 
     def draw_reply_badge(self, count):
         if not count:
@@ -133,24 +143,44 @@ class Buddy(tk.Canvas):
 
     def draw(self, mood, animate=False):
         self.delete("all")
+        animated_closing = animate and mood == "exhausted"
+        if self.last_mood != mood or (animated_closing and not self.animated_closing):
+            self.animation_start = time.monotonic()
+            self.last_mood = mood
+        self.animated_closing = animated_closing
+        self.closing_in_motion = False
+        elapsed = time.monotonic() - self.animation_start
+        tick = int(elapsed * 6)
         if self.symbol_view:
-            from .symbols import draw_symbol
-            draw_symbol(self, mood, size=px(240))
+            frame = 0
+            if mood == "exhausted":
+                frame_ms = exhausted_frame_ms()
+                frame = closing_frame(elapsed, len(frame_ms) + 1, frame_ms) if animate else len(frame_ms)
+                self.closing_in_motion = animate and frame < len(frame_ms)
+            draw_symbol(self, mood, size=px(240), frame=frame)
             return
+        sign_step = closing_frame(elapsed, 6) if animate else 5
         if self.pet is not None:
-            if self.last_mood != mood:
-                self.animation_start = time.monotonic()
-                self.last_mood = mood
-            frames = self.pet.frames(mood, px(216))
-            frame = int((time.monotonic() - self.animation_start) * 6) % len(frames) if animate else 0
+            custom_skin = isinstance(self.pet, PetAppearance) and mood in self.pet.skins
+            needs_sign = mood == "exhausted" and not custom_skin
+            frames = self.pet.frames("idle" if needs_sign else mood, px(216))
+            if mood == "exhausted":
+                frame_ms = self.pet.exhausted_frame_ms if custom_skin else ()
+                frame = 0 if needs_sign else closing_frame(elapsed, len(frames), frame_ms) if animate else len(frames) - 1
+                self.closing_in_motion = animate and (sign_step < 5 if needs_sign else frame < len(frames) - 1)
+            else:
+                frame = tick % len(frames) if animate else 0
             self.create_image(px(120), px(120), image=frames[frame])
             # Status decoration belongs to this app, not to the pet's skin/face.
-            tint = {"idle": MINT, "working": BLUE, "attention": AMBER, "name": PINK, "done": MINT}[mood]
+            tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
+                    "name": PINK, "done": MINT, "exhausted": AMBER}[mood]
             self.create_rectangle(px(3), px(3), px(237), px(237), outline=tint, width=px(2))
+            if needs_sign:
+                self.draw_closed_sign(sign_step)
             return
-        offset = math.sin(time.monotonic() * 1.8) * 3 if animate else 0
+        offset = math.sin(time.monotonic() * 1.8) * 3 if animate and mood != "exhausted" else 0
         tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
-                "name": PINK, "done": MINT}[mood]
+                "name": PINK, "done": MINT, "exhausted": AMBER}[mood]
         self.create_oval(36, 33, 204, 201, outline="#264249", width=1)
         self.create_oval(61, 190, 179, 204, fill="#09151c", outline="")
         self.create_line(79, 160 + offset, 67, 185 + offset, fill=tint, width=10, capstyle="round")
@@ -188,6 +218,14 @@ class Buddy(tk.Canvas):
             for item in self.find_all():
                 if "width" in self.itemconfigure(item) and self.type(item) != "text":
                     self.itemconfigure(item, width=px(float(self.itemcget(item, "width"))))
+        if mood == "exhausted":
+            self.closing_in_motion = animate and sign_step < 5
+            self.draw_closed_sign(sign_step)
+
+    def draw_closed_sign(self, step):
+        y = 48 + min(step, 5) * 18
+        self.create_rectangle(px(66), px(y), px(174), px(y + 30), fill=BG, outline=AMBER, width=px(2))
+        self.create_text(px(120), px(y + 15), fill=AMBER, text="CLOSED", font=(FONT, 13, "bold"))
 
 
 class App:
@@ -219,10 +257,15 @@ class App:
             self.storage_ok = False
             self.message = f"Saved state could not load; original retained. This run is not saved. ({exc})"
         self.compact = None
+        self.tray = None
         self.queue_window = None
         self.foreground_key = None
         self.prism_setup = None
+        self.prism_update_window = None
         self.name_window = None
+        self.calendar_window = None
+        self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
+                              if sys.platform == "win32" else None)
         self.name_listener = None
         self.name_path = self.state_path.parent / "name-alert.json"
         self.name_storage_ok = True
@@ -237,6 +280,8 @@ class App:
         self.activity_receiver = None
         self.desktop_activity = None
         self.approval_observer = None
+        self.usage_monitor = None
+        self.usage_preview = None
         self.activity_seen = False
         self.activity_error = ""
         self.activity_storage_ok = True
@@ -454,6 +499,8 @@ class App:
                                    ("Reply ready  F4", lambda: self.simulate("ready")),
                                    ("Interrupted", lambda: self.simulate("interrupted")),
                                    ("Test name alert  F1", self.name_alert),
+                                   ("Test calendar alert", self.calendar_alert),
+                                   ("Cycle usage test", self.cycle_usage_test),
                                    ("Clear test signals", self.clear_simulations))
         ]
         for index, action in enumerate(test_buttons):
@@ -496,10 +543,23 @@ class App:
         view.add_command(label="Maximize / Restore", accelerator="F11",
                          command=lambda: maximize_or_restore(self.root))
         view.add_command(label="Floating view", accelerator="Ctrl+M", command=self.open_compact)
+        if sys.platform == "win32":
+            view.add_command(label="Hide main window to tray", command=self.hide_to_tray)
+            self.start_at_login = tk.BooleanVar(master=self.root)
+            state = "normal"
+            try:
+                self.start_at_login.set(startup_enabled())
+            except OSError:
+                state = "disabled"
+            view.add_checkbutton(label="Start at Windows sign-in", variable=self.start_at_login,
+                                 state=state, command=self.toggle_startup)
         view.add_command(label="Alert queue…", accelerator="F6", command=self.open_alert_queue)
         view.add_command(label="Codex activity…", command=self.open_codex_activity)
         view.add_command(label="Name alerts…", command=self.open_name_alerts)
+        if self.calendar_sync is not None:
+            view.add_command(label="Google Calendar…", command=self.open_google_calendar)
         view.add_command(label="Prism sleep…", command=self.open_prism_sleep)
+        view.add_command(label="Prism firmware…", command=self.open_prism_update)
         view.add_separator()
         for name, section in (("Timer", timer), ("Alerts", attention), ("Buddy and prism", left), ("Test signals", tests)):
             view.add_command(label=name, command=lambda target=section: page.jump_to(target))
@@ -542,9 +602,17 @@ class App:
             messagebox.showerror("Prism setup unavailable",
                                  f"Prism setup requires the USB serial package. {exc}", parent=self.root)
 
+    def open_prism_update(self):
+        window = self.prism_update_window
+        if window is not None and window.winfo_exists():
+            window.lift()
+        else:
+            self.prism_update_window = open_prism_update(self.root, self.state_path.parent)
+
     def start_activity_receiver(self):
         if self.activity_scope.mode == "off":
             return
+        self.usage_monitor = UsageMonitor()
         try:
             watcher = DesktopActivity(self.activity_scope)
         except (OSError, ValueError):
@@ -564,6 +632,9 @@ class App:
             self.approval_observer = ApprovalObserver(watcher, self.activity_receiver.submit)
 
     def stop_activity_receiver(self):
+        if self.usage_monitor:
+            self.usage_monitor.close()
+            self.usage_monitor = None
         if self.approval_observer:
             self.approval_observer.close()
             self.approval_observer = None
@@ -1007,7 +1078,7 @@ class App:
         snapshot = self.model.snapshot()
         if snapshot != self.last_persist and self.storage_ok:
             try:
-                save_state(self.state_path, self.model)
+                save_state(self.state_path, self.model, snapshot=snapshot)
                 self.last_persist = snapshot
             except OSError as exc:
                 self.message = f"Could not save Desk Buddy state. {exc}"
@@ -1056,6 +1127,16 @@ class App:
     def name_alert(self):
         self.model.test_name()
         self.changed()
+
+    def calendar_alert(self):
+        self.model.test_calendar()
+        self.changed()
+
+    def open_google_calendar(self):
+        if self.calendar_window is not None and self.calendar_window.winfo_exists():
+            self.calendar_window.lift()
+        else:
+            self.calendar_window = open_calendar_window(self.root, self.calendar_sync)
 
     def microphone_status(self):
         status = self.name_listener.status if self.name_listener else "Off"
@@ -1166,8 +1247,18 @@ class App:
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
 
     def clear_simulations(self):
+        self.usage_preview = None
         self.model.clear_simulations()
         self.changed()
+
+    def cycle_usage_test(self):
+        if self.usage_preview is None:
+            self.usage_preview = UsageReading("near", remaining=8, simulated=True)
+        elif self.usage_preview.level == "near":
+            self.usage_preview = UsageReading("exhausted", simulated=True)
+        else:
+            self.usage_preview = None
+        self.render()
 
     def change_motion(self):
         self.model.reduced_motion = not self.motion.get()
@@ -1319,10 +1410,10 @@ class App:
         self.render()
 
     def render(self):
+        self.model.codex_usage = self.usage_preview or (self.usage_monitor.reading if self.usage_monitor else None)
         t = self.model.timer
-        now = self.model.clock()
-        attention = self.model.attention(now)
-        value = t.reading(now)
+        attention = self.model.attention()
+        value = self.model.timer_reading()
         shown = value if self.started else self.preview_value()
         self.clock_label.config(text=clock_text(shown))
         fraction = value / t.duration if t.mode == "down" else min(1, value / t.duration)
@@ -1343,7 +1434,8 @@ class App:
         self.mode_select.config(state="disabled" if self.started else "readonly")
         mood = self.model.mood(attention)
         if self.prism:
-            self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, now))
+            self.prism.set_usage_animation(not self.model.reduced_motion)
+            self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value))
             extra = self.schedule_error or self.schedule_target_text
             lines = [f"Prism: {self.prism.status}"]
             if extra:
@@ -1354,6 +1446,10 @@ class App:
                 lines.append("The Name Alert label requires newer prism firmware.")
             if self.prism.input_label_supported is False:
                 lines.append("The Input needed label requires newer prism firmware.")
+            if self.prism.calendar_label_supported is False:
+                lines.append("Calendar labels require newer prism firmware.")
+            if self.model.codex_usage and self.model.codex_usage.label and self.prism.usage_label_supported is False:
+                lines.append("Codex usage labels require newer prism firmware.")
             self.prism_status.config(text="\n".join(lines))
         else:
             self.prism_status.config(text="Prism: not paired" + (f"\n{self.schedule_error}" if self.schedule_error else ''))
@@ -1365,13 +1461,15 @@ class App:
         pending = f"{total} pending alert" if total == 1 else f"{total} pending alerts"
         repeats = f"  (×{current.count})" if current and current.count > 1 else ""
         status = self.model.status(attention)
+        usage = self.model.codex_usage.label if self.model.codex_usage else ""
+        buddy_caption = f"{status}\n{usage}" if usage and usage != status else status
         self.activity_label.config(text=self.activity_status())
         self.microphone_label.config(text=self.microphone_status())
-        signature = (mood, status, self.foreground_key, len(parked), tuple(self.model.counts()),
+        signature = (mood, buddy_caption, self.foreground_key, len(parked), tuple(self.model.counts()),
                      tuple((a.key, a.count) for a in queue),
                      tuple((k, v.turn, v.status) for k, v in self.model.sessions.items()))
         if signature != self.last_render:
-            self.buddy_status.config(text=status)
+            self.buddy_status.config(text=buddy_caption, fg=AMBER if usage else TEXT)
             self.alert_count.config(text=pending)
             working, waiting, replies = self.model.counts()
             self.counters.config(text=f"{working} working   ·   {waiting} need input   ·   {replies} unread")
@@ -1381,14 +1479,15 @@ class App:
                 by_kind = Counter(alert.kind for alert in queue)
                 breakdown = "   ·   ".join(
                     f"{caption} {by_kind[kind]}"
-                    for kind, caption in (("name", "Name"), ("timer", "Timer"), ("input", "Input"), ("reply", "Reply"))
+                    for kind, caption in (("name", "Name"), ("timer", "Timer"), ("calendar", "Calendar"),
+                                          ("input", "Input"), ("reply", "Reply"))
                     if by_kind[kind]
                 )
             else:
                 breakdown = ""
             if current:
                 badge = "TEST · " if current.simulated else ""
-                color = {"name": PINK, "input": AMBER}.get(current.kind, MINT)
+                color = {"name": PINK, "input": AMBER, "calendar": AMBER}.get(current.kind, MINT)
                 self.alert_title.config(text=badge + current.title + repeats, fg=color)
                 self.alert_detail.config(text=current.detail)
                 if not current.dismissible:
@@ -1419,14 +1518,17 @@ class App:
         if self.compact is not None:
             self.compact_buddy.draw(mood, not self.model.reduced_motion)
             self.compact_buddy.draw_reply_badge(len(parked))
-            self.compact_status.config(text=status + repeats)
+            self.compact_status.config(text=status + repeats, fg=AMBER if usage == status else TEXT)
             self.compact_clock.config(text=f"{clock_text(shown)}  ·  {self.task.get() if not self.started else t.label}")
             self.compact_progress["value"] = self.progress["value"]
             if current:
                 source = "TEST ALERT" if current.simulated else "TIMER ALERT" if current.kind == "timer" else ""
             else:
                 source = self.activity_status().split("\n")[0] if self.activity_receiver else "AI test signals only"
-            self.compact_badge.config(text=f"{pending} · {source}" if source else pending)
+            badge = f"{pending} · {source}" if source else pending
+            show_usage = usage and usage != status
+            self.compact_badge.config(text=f"{badge}\n{usage}" if show_usage else badge,
+                                      fg=AMBER if show_usage else MUTED)
             self.compact_mic_status.config(text=self.microphone_status())
             self.compact_ack.config(state=self.ack_button.cget("state"),
                                     text=self.ack_button.cget("text"))
@@ -1485,6 +1587,53 @@ class App:
         self.root.deiconify()
         self.root.lift()
 
+    def toggle_startup(self):
+        enabled = self.start_at_login.get()
+        try:
+            if enabled:
+                load_tray_tools()
+            set_startup_enabled(enabled, self.state_path)
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
+            self.start_at_login.set(not enabled)
+            detail = ("Install the optional tray tools in the Desk Buddy setup guide."
+                      if isinstance(exc, ImportError) else str(exc))
+            messagebox.showerror("Could not change Windows sign-in startup", detail, parent=self.root)
+
+    def hide_to_tray(self, *, login_deadline=None):
+        if not self.running:
+            return
+        if self.tray is not None:
+            if self.tray.ready.is_set():
+                self.root.withdraw()
+            return
+        try:
+            self.tray = WindowsTray()
+        except TrayNotReadyError as exc:
+            if login_deadline is not None and time.monotonic() < login_deadline:
+                self.root.after(500, lambda: self.hide_to_tray(login_deadline=login_deadline))
+                return
+            detail = str(exc)
+        except ImportError:
+            detail = "Install the optional tray tools in the Desk Buddy setup guide."
+        except (OSError, RuntimeError, ValueError):
+            detail = "Windows could not open the Desk Buddy tray icon."
+        else:
+            tray = self.tray
+            self.root.after(5000, lambda: self.check_tray_startup(tray))
+            return
+        if login_deadline is None:
+            messagebox.showerror("Tray unavailable", detail, parent=self.root)
+        else:
+            self.show_main()
+            self.footer.config(text=detail, fg=AMBER)
+
+    def check_tray_startup(self, tray):
+        if self.tray is tray and not tray.ready.is_set():
+            self.tray = None
+            tray.close()
+            self.show_main()
+            self.footer.config(text="The Windows tray icon did not start.", fg=AMBER)
+
     def close_compact(self):
         self.compact.destroy()
         self.compact = None
@@ -1492,6 +1641,20 @@ class App:
     def refresh(self):
         if not self.running:
             return
+        if self.tray:
+            for action in self.tray.drain():
+                if action == "ready":
+                    self.root.withdraw()
+                elif action == "open":
+                    self.show_main()
+                elif action == "quit":
+                    self.close()
+                    return
+                elif action == "closed":
+                    self.tray = None
+                    self.show_main()
+                    self.footer.config(text="The Windows tray icon closed.", fg=AMBER)
+                    break
         if self.model.tick():
             self.persist()
         if self.activity_receiver:
@@ -1500,14 +1663,20 @@ class App:
                 self.model.codex_event(*event)
         if self.name_listener and self.name_listener.take_hit():
             self.model.heard_name()
+        if self.calendar_sync is not None:
+            for event in self.calendar_sync.tick():
+                self.model.notify(f"calendar:{event.key}", "calendar", "Calendar event", event.title)
         self.update_brightness_schedule()
         self.render()
-        self.root.after(200, self.refresh)
+        closing = self.buddy.closing_in_motion or (self.compact is not None and self.compact_buddy.closing_in_motion)
+        self.root.after(35 if closing else 200, self.refresh)
 
     def close(self):
         self.model.tick()
         self.persist()
         self.running = False
+        if self.tray:
+            self.tray.close()
         self.stop_activity_receiver()
         if self.name_listener:
             self.name_listener.stop()
@@ -1521,11 +1690,14 @@ def main():
     parser = argparse.ArgumentParser(description="Desk Buddy local desktop prototype")
     parser.add_argument("--state", type=Path, default=data_root() / ".local" / "state.json")
     parser.add_argument("--smoke-test", action="store_true", help="Render both windows and exit using temporary state")
+    parser.add_argument("--start-in-tray", action="store_true", help="Start in the Windows notification area")
     appearance = parser.add_mutually_exclusive_group()
     appearance.add_argument("--pet-sheet", type=Path, help="Use a local exported Codex pet PNG (v1 or v2); does not modify the pet")
     appearance.add_argument("--pet-config", type=Path, help="Use a local appearance manifest with per-status pot treatments")
     appearance.add_argument("--default-buddy", action="store_true", help="Use the original robot instead of any project pet artwork")
     args = parser.parse_args()
+    if args.start_in_tray and sys.platform != "win32":
+        parser.error("--start-in-tray requires Windows")
     if args.default_buddy:
         args.pet_config = False
     if hasattr(ctypes, "windll"):
@@ -1543,11 +1715,15 @@ def main():
             root.mainloop()
         print("Both desktop windows rendered successfully.")
     else:
+        if args.start_in_tray:
+            root.withdraw()
         try:
-            App(root, args.state, args.pet_sheet, args.pet_config)
+            app = App(root, args.state, args.pet_sheet, args.pet_config)
         except (ValueError, OSError) as exc:
             root.destroy()
             parser.error(str(exc))
+        if args.start_in_tray:
+            app.hide_to_tray(login_deadline=time.monotonic() + 10)
         root.mainloop()
 
 

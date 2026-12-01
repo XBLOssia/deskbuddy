@@ -1,6 +1,8 @@
 """Read exported Codex pet PNGs without changing their artwork or pet records."""
 
+from bisect import bisect_right
 from fractions import Fraction
+from itertools import accumulate
 import json
 from pathlib import Path
 import struct
@@ -8,9 +10,18 @@ import tkinter as tk
 
 
 CELL = (192, 208)
+MAX_STATUS_FRAMES = 24
+DEFAULT_CLOSING_FRAME_MS = 200
 ROW_FRAMES = (6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8)
 # These are application roles, not a claim that a finished reply passed review.
-ROLE_ROWS = {"idle": 0, "working": 7, "attention": 6, "name": 6, "done": 8}
+ROLE_ROWS = {"idle": 0, "working": 7, "attention": 6, "name": 6, "done": 8, "exhausted": 0}
+
+
+def closing_frame(elapsed, count, frame_ms=()):
+    """Pick a frame for one playback and hold the final pose."""
+    if frame_ms:
+        return bisect_right(tuple(accumulate(frame_ms)), elapsed * 1000)
+    return min(count - 1, int(elapsed * 1000 / DEFAULT_CLOSING_FRAME_MS))
 
 
 def png_dimensions(path):
@@ -81,13 +92,16 @@ class PetSpriteSheet:
         return self.cache[key]
 
 
-class PetStill:
-    """A prepared 192×208 status skin, shown without fabricated motion."""
+class PetStatusFrames:
+    """One 192×208 status cell or a horizontal strip for the closing animation."""
 
-    def __init__(self, master, path):
+    def __init__(self, master, path, *, allow_strip=False):
         path = Path(path)
-        if png_dimensions(path) != CELL:
-            raise ValueError("Status skins must be prepared as 192×208 transparent PNG cells.")
+        width, height = png_dimensions(path)
+        self.count, extra = divmod(width, CELL[0])
+        if height != CELL[1] or extra or not 1 <= self.count <= (MAX_STATUS_FRAMES if allow_strip else 1):
+            raise ValueError("Status artwork must use 192×208 transparent PNG cells.")
+        self.master = master
         try:
             self.image = tk.PhotoImage(master=master, file=str(path), format="png")
         except tk.TclError as exc:
@@ -97,12 +111,19 @@ class PetStill:
     def frames(self, role, available):
         factor = fit_factor(available)
         if factor not in self.cache:
-            image = self.image
-            if factor.numerator != 1:
-                image = image.zoom(factor.numerator)
-            if factor.denominator != 1:
-                image = image.subsample(factor.denominator)
-            self.cache[factor] = [image]
+            frames = []
+            for index in range(self.count):
+                image = self.image
+                if self.count > 1:
+                    image = tk.PhotoImage(master=self.master, width=CELL[0], height=CELL[1])
+                    x = index * CELL[0]
+                    image.tk.call(str(image), "copy", str(self.image), "-from", x, 0, x + CELL[0], CELL[1])
+                if factor.numerator != 1:
+                    image = image.zoom(factor.numerator)
+                if factor.denominator != 1:
+                    image = image.subsample(factor.denominator)
+                frames.append(image)
+            self.cache[factor] = frames
         return self.cache[factor]
 
 
@@ -126,7 +147,19 @@ class PetAppearance:
             if role not in ROLE_ROWS or not isinstance(relative, str) or not relative:
                 raise ValueError("Invalid pet status skin.")
             path = manifest.parent / relative
-            self.skins[role] = PetStill(master, path) if png_dimensions(path) == CELL else PetSpriteSheet(master, path)
+            dimensions = png_dimensions(path)
+            if dimensions == CELL or (role == "exhausted" and dimensions[1] == CELL[1]):
+                self.skins[role] = PetStatusFrames(master, path, allow_strip=role == "exhausted")
+            else:
+                self.skins[role] = PetSpriteSheet(master, path)
+        timings = data.get("exhausted_frame_ms", [])
+        exhausted = self.skins.get("exhausted")
+        if type(timings) is not list or (timings and (
+            not isinstance(exhausted, PetStatusFrames) or len(timings) != exhausted.count - 1
+            or any(type(ms) is not int or not 40 <= ms <= 5000 for ms in timings)
+        )):
+            raise ValueError("Exhausted timing needs one duration in milliseconds per frame before the final pose.")
+        self.exhausted_frame_ms = tuple(timings)
 
     def frames(self, role, available):
         return self.skins.get(role, self.base).frames(role, available)
