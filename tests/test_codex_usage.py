@@ -1,11 +1,30 @@
+from io import StringIO
+import json
+from threading import Event
 import unittest
+from unittest.mock import MagicMock, patch
 
-from deskbuddy.codex_usage import UsageReading, UsageTransition, parse_usage
+from deskbuddy.codex_usage import UsageProbe, UsageReading, UsageTransition, parse_usage, read_usage
 from deskbuddy.model import Model
 from deskbuddy.prism import display_snapshot, display_state
 
 
 class CodexUsageTest(unittest.TestCase):
+    def test_codex_connection_distinguishes_rpc_failure_from_usage_result(self):
+        blocked = {"rateLimits": {"ordinaryUsageAllowed": False}}
+        for response, expected in (
+            ({"result": blocked}, UsageProbe(True, UsageReading("exhausted"))),
+            ({"result": {}}, UsageProbe(True)),
+            ({"error": {"code": -32603}}, UsageProbe(False)),
+            (None, UsageProbe(False)),
+        ):
+            initial = json.dumps({"id": 1, "result": {}})
+            lines = [initial] if response is None else [initial, json.dumps({"id": 2, **response})]
+            process = MagicMock(stdin=StringIO(), stdout=lines)
+            with self.subTest(response=response), patch("deskbuddy.codex_usage.subprocess.Popen") as popen:
+                popen.return_value.__enter__.return_value = process
+                self.assertEqual(read_usage("codex", Event()), expected)
+
     def test_tightest_active_general_window_drives_the_warning(self):
         reply = {"rateLimitsByLimitId": {
             "model": {"primary": {"usedPercent": 100}, "ordinaryUsageAllowed": False},

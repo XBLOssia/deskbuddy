@@ -224,6 +224,40 @@ with a low-usage label. Foreground alerts take priority over the usage states.
 **Gentle animation** plays closure and recovery once per transition. With
 that setting off, the display shows the final pose immediately.
 
+### Connection indicators
+
+**No internet connection** shows a crossed-out Wi-Fi symbol when Windows reports
+that it has lost internet access, including when the local network is still up.
+Desk Buddy reads Windows' connectivity state without running an additional
+internet probe. **Codex unavailable** uses a crossed-out chat bubble when the
+active Codex watcher's account-status request fails. A successful request clears
+that state, even if no usage figures are available. This check measures the
+account connection and can lag a momentary interruption in an individual turn.
+
+The built-in icons work with every pet and in both display modes. Foreground
+alerts retain their artwork, and the desktop keeps the connection label visible
+under an alert. A timer and unread counts remain active through connection loss.
+Use **Cycle connection test** to step through the internet and Codex icons, then
+return to live status. **Clear test signals** also ends the simulation.
+
+### CPU and GPU load indicators
+
+The Windows host samples system performance counters every two seconds. A steady
+amber **CPU** light appears in the lower left after total CPU use reaches 90%
+for at least 10 seconds. If the same logical processor instead stays at or
+above 95% for at least 10 seconds, the light reads **CPU 1**. It refers to one
+logical processor, regardless of its number. The **GPU** light in the lower
+right uses the busiest GPU engine across adapters, with the same 90% threshold.
+The counters aggregate processes on each engine. Counters unavailable on the
+host leave the corresponding light off.
+
+The lights clear after at least five seconds at or below 80% for total CPU and
+GPU, or 85% for one logical processor. They sit alongside the timer, unread
+badge, character, and other states. A lit indicator keeps a compatible prism
+awake if idle auto-sleep is enabled. Only indicator flags are sent to the paired
+prism. Use **Cycle load test** under Test signals to preview each light and
+both together without running a workload.
+
 ## Windows tray
 
 Choose **View → Hide main window to tray** to keep the timer, prism connection
@@ -341,6 +375,15 @@ one on both displays after another heartbeat. The low-usage test drew red
 Idle and Working artwork in both prism views. After a Wi-Fi firmware update,
 the prism's display-driver diagnostics confirmed all 17 frames of each red
 Idle and Working closure, the held sign, and all 17 frames of the blue recovery
-in reverse in both views. Screen-reader behavior,
+in reverse in both views.
+
+After another Wi-Fi update, the prism's display driver drew and cleared both
+simulated connection icons and every load-light combination in Character and
+Symbol views. An 18-second workload pinned to one logical processor lit
+**CPU 1** after 14.2 seconds and cleared 8.1 seconds after the workload ended.
+Closing the test companion produced **OFFLINE** after the heartbeat expired,
+with both load lights off.
+
+Screen-reader behavior,
 mixed-DPI/multi-monitor placement, and extended physical-hardware use remain
 open.

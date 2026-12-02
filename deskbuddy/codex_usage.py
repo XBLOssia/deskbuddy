@@ -11,7 +11,8 @@ from .codex_approvals import codex_cli
 
 
 WARNING_PERCENT = 90
-POLL_SECONDS = 120
+POLL_SECONDS = 60
+RETRY_SECONDS = 15
 RECOVERY_SECONDS = 2.3
 HARD_LIMITS = {
     "workspace_owner_credits_depleted", "workspace_member_credits_depleted",
@@ -65,6 +66,12 @@ class UsageTransition:
             self.closed_working = None
             self.recovery_until = now + RECOVERY_SECONDS
         return reading.available and now < self.recovery_until
+
+
+@dataclass(frozen=True)
+class UsageProbe:
+    reachable: bool | None = None
+    reading: UsageReading | None = None
 
 
 def parse_usage(result, *, now=None):
@@ -158,9 +165,10 @@ def read_usage(executable, stop, *, timeout=12):
             if exchange("initialize", {"clientInfo": {
                 "name": "deskbuddy", "title": "Desk Buddy", "version": "1",
             }}, 1) is None:
-                return None
+                return UsageProbe(False)
             exchange("initialized", None)
-            return parse_usage(exchange("account/rateLimits/read", None, 2))
+            result = exchange("account/rateLimits/read", None, 2)
+            return UsageProbe(isinstance(result, dict), parse_usage(result))
         finally:
             server.stdin.close()
             try:
@@ -172,7 +180,7 @@ def read_usage(executable, stop, *, timeout=12):
 
 class UsageMonitor:
     def __init__(self):
-        self.reading = None
+        self.snapshot = UsageProbe()
         self.stop = threading.Event()
         threading.Thread(target=self.run, daemon=True).start()
 
@@ -180,10 +188,10 @@ class UsageMonitor:
         while not self.stop.is_set():
             try:
                 executable = codex_cli()
-                self.reading = read_usage(executable, self.stop) if executable else None
+                self.snapshot = read_usage(executable, self.stop) if executable else UsageProbe()
             except (OSError, ValueError):
-                self.reading = None
-            self.stop.wait(POLL_SECONDS)
+                self.snapshot = UsageProbe(False)
+            self.stop.wait(RETRY_SECONDS if self.snapshot.reachable is False else POLL_SECONDS)
 
     def close(self):
         self.stop.set()

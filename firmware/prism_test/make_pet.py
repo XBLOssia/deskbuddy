@@ -7,7 +7,8 @@ import sys
 repo = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repo / '.local' / 'image-tools'))
 sys.path.insert(0, str(repo))
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageDraw
+from deskbuddy.connection_icons import icon_strokes
 from deskbuddy.symbols import EXHAUSTED_ART, ROLES, TILE_SIZE, exhausted_frame_ms, recovery_frame_ms, sprite_path
 from draw_low_usage import recolor_portrait
 
@@ -83,6 +84,20 @@ for role in ROLES:
             raise ValueError(f'Unexpected symbol dimensions: {role}')
         size = encode_frame(f'symbol_{role}', source, symbol=True)
     print(f'symbol_{role}: {size} bytes')
+
+for icon in ('network', 'service'):
+    tile = Image.new('RGB', (208, 208), '#000000')
+    draw = ImageDraw.Draw(tile)
+    for points, width, color in icon_strokes(icon, '#000000'):
+        coords = [(round(20.8 + 1.664 * x), round(20.8 + 1.664 * y)) for x, y in points]
+        width = round(width * 1.664)
+        draw.line(coords, fill=color, width=width, joint='curve')
+        radius = width // 2
+        for x, y in (coords[0], coords[-1]):
+            draw.ellipse((x - radius, y - radius, x + radius, y + radius), fill=color)
+    buffer = BytesIO()
+    tile.quantize(colors=4, dither=Image.Dither.NONE).save(buffer, format='PNG', optimize=True)
+    encode_array(f'connection_{icon}', buffer.getvalue())
 
 frame_ms = exhausted_frame_ms()
 frame_count = len(frame_ms) + 1

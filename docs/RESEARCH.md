@@ -112,6 +112,27 @@ America/Chicago. Sunrise/sunset uses default or custom coordinates and Astral;
 the user reports that solar setup appears to work, with an actual after-sundown
 transition still pending. Extended sleep/wake testing also remains to be done.
 
+## Additional status integrations
+
+Desk Buddy accepts a reachability report from each enabled service. A report is
+reachable, unavailable, or unknown. Service adapters can reuse the built-in
+connection artwork, offline labels and alert priority. The prism receives a
+fixed status label and keeps the current timer and alert counts.
+
+- **ComfyUI.** Start with read-only queue status for local reachability and
+  work in progress. `GET /prompt` supplies a queue summary, while `GET /queue`
+  distinguishes queued and running jobs. Validate the shape against the selected
+  server and keep only counts. Add finished and error alerts later if the event
+  stream can identify the jobs the user wants to watch. [ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
+- **LM Studio Bionic.** Start with local-server availability, using the
+  OpenAI-compatible `GET /v1/models` and discarding model names. That API only
+  establishes server reachability. Add Working or Finished once a supported
+  Bionic activity feed can report runs from the desktop application.
+  [LM Studio models endpoint](https://lmstudio.ai/docs/developer/openai-compat/models)
+
+Both are roadmap items. Confirm the configured local endpoints and verify
+reachability and recovery without submitting jobs or starting an inference run.
+
 ## Reuse and attribution
 
 The two MakerSteele repositories list MIT licenses. Desk-buddy's firmware, bridge, tooling and enclosure use MIT, while Lump's character, drawings, baked animation and sounds have a separate [CC BY-NC 4.0 license](https://github.com/joebentham/desk-buddy/blob/f8c5750c0ecd14d636c368f632f75a2f02d2f28e/LICENSE-ART.md). Preserve applicable notices and third-party dependency licenses if code is incorporated. Keep the animation renderer independent of the character assets so an original character can be used later.

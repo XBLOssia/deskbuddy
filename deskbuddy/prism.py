@@ -7,7 +7,9 @@ import socket
 import threading
 from pathlib import Path
 
+from .connectivity import CONNECTION_STATES
 from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
+from .system_load import LOAD_MASK
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
 NAME_STATES = {"NAME TEST", "NAME ALERT"}
@@ -20,7 +22,7 @@ LOW_WORK_FALLBACK = {"WORKING / USAGE LOW": "CODEX WORKING", "WORKING / LOW TEST
 LOW_USAGE_STATES = {"CODEX NEAR LIMIT", "USAGE LOW TEST"} | LOW_WORK_FALLBACK.keys()
 USAGE_STATES = USAGE_MOTION_STATES | LOW_USAGE_STATES
 STATES = ({"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"}
-          | CODEX_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES)
+          | CODEX_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES | CONNECTION_STATES)
 MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
 LINK_INTERVAL_SECONDS = 5
 
@@ -39,6 +41,8 @@ def display_state(model, attention=None):
     working, waiting, _ = model.counts()
     if waiting:
         return "INPUT TEST"
+    if model.connection_issue:
+        return model.connection_issue.prism_label
     usage = model.codex_usage
     if usage and usage.level == "exhausted":
         if model.usage_closed_working:
@@ -101,6 +105,8 @@ class PrismLink:
         self.snapshot = ("IDLE", "N", 0, 0, 0, 0)
         self.countdown = None
         self.countdown_supported = None
+        self.load_flags = 0
+        self.load_supported = None
         self.armed_countdown = None
         self.finished_countdown = None
         # None retains compatibility with firmware that only understands V2.
@@ -117,6 +123,7 @@ class PrismLink:
         self.usage_label_supported = None
         self.low_usage_supported = None
         self.usage_recovery_supported = None
+        self.connection_supported = None
         self.lock = threading.Lock()
         self.status = "Connecting"
         self.stop_event = threading.Event()
@@ -124,17 +131,18 @@ class PrismLink:
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
-    def set_snapshot(self, snapshot, *, countdown=None):
-        if snapshot[0] not in STATES:
+    def set_snapshot(self, snapshot, *, countdown=None, load_flags=0):
+        if snapshot[0] not in STATES or type(load_flags) is not int or not 0 <= load_flags <= LOAD_MASK:
             return
         snapshot = tuple(snapshot)
         if len(snapshot) in (4, 5):
             snapshot += (0,) * (6 - len(snapshot))
         with self.lock:
-            changed = snapshot != self.snapshot or countdown != self.countdown
+            changed = snapshot != self.snapshot or countdown != self.countdown or load_flags != self.load_flags
             if changed:
                 self.snapshot = snapshot
                 self.countdown = countdown
+                self.load_flags = load_flags
         if changed:
             self.wake.set()
 
@@ -248,7 +256,16 @@ class PrismLink:
                     animate_usage = self.usage_animation and state in USAGE_MOTION_STATES
                     idle_minutes = self.idle_sleep_minutes
                     countdown, armed = self.countdown, self.armed_countdown
+                    load_flags = self.load_flags
                     timer_pulses = self.alert_pulses
+                if load_flags and self.load_supported is None:
+                    cap = self.exchange(f"{self.key}\tCAPS LOAD\n") if supports_count else b"ERR"
+                    if cap not in (b"OK V10", b"ERR"):
+                        raise OSError("unexpected prism load capability response")
+                    self.load_supported = cap == b"OK V10"
+                    if self.load_supported:
+                        self.countdown_supported = self.idle_sleep_supported = True
+                        supports_badge = supports_sleep = True
                 if (countdown or armed) and self.countdown_supported is None:
                     cap = self.exchange(f"{self.key}\tCAPS TIMER\n") if supports_count else b"ERR"
                     if cap not in (b"OK V9", b"ERR"):
@@ -268,6 +285,14 @@ class PrismLink:
                     self.idle_sleep_supported = supports_sleep
                     if supports_sleep:
                         supports_badge = True
+                if state in CONNECTION_STATES:
+                    if self.connection_supported is None:
+                        cap = self.exchange(f"{self.key}\tCAPS HEALTH\n") if supports_count else b"ERR"
+                        if cap not in (b"OK HEALTH", b"ERR"):
+                            raise OSError("unexpected prism connection status response")
+                        self.connection_supported = cap == b"OK HEALTH"
+                    if not self.connection_supported:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
                 if state in LOW_USAGE_STATES:
                     if self.low_usage_supported is None:
                         cap = self.exchange(f"{self.key}\tCAPS LOW\n") if supports_count else b"ERR"
@@ -342,7 +367,8 @@ class PrismLink:
                 if supports_count or pulses or display_mode is not None:
                     level, slot = schedule if schedule is not None else ('N', 'none')
                     mode = display_mode or 'keep'
-                    version = ('V9' if self.countdown_supported else 'V8' if supports_sleep else 'V7' if supports_badge
+                    version = ('V10' if self.load_supported else 'V9' if self.countdown_supported
+                               else 'V8' if supports_sleep else 'V7' if supports_badge
                                else 'V6' if supports_count else 'V5' if pulses else 'V4')
                     fields = f"{level}\t{slot}\t{mode}"
                     if supports_count:
@@ -352,13 +378,15 @@ class PrismLink:
                     if supports_sleep:
                         # Older V8 firmware starts its timer even with an idle badge.
                         fields += f"\t{0 if pending else idle_minutes}"
-                    if version == 'V9':
+                    if self.countdown_supported:
                         if countdown:
                             run, deadline, duration = countdown
                             remaining = max(0, min(duration, math.ceil((deadline - elapsed_time()) * 1000)))
                             fields += f"\t{run}\t{remaining}\t{duration}\t{int(timer_pulses)}"
                         else:
                             fields += "\t-\t0\t0\t0"
+                    if self.load_supported:
+                        fields += f"\t{load_flags}"
                 elif schedule is None:
                     version, fields = 'V2', ''
                 else:
@@ -367,10 +395,10 @@ class PrismLink:
                 if fields:
                     message += f"\t{fields}"
                 response = self.exchange(message + "\n")
-                completed = version == 'V9' and countdown is not None and response == b"OK DONE"
+                completed = self.countdown_supported and countdown is not None and response == b"OK DONE"
                 if response != b"OK" and not completed:
                     raise OSError("prism rejected message")
-                if version == 'V9':
+                if self.countdown_supported:
                     with self.lock:
                         self.armed_countdown = countdown[0] if countdown else None
                         if completed:
@@ -383,12 +411,14 @@ class PrismLink:
                 supports_sleep = None
                 self.idle_sleep_supported = None
                 self.countdown_supported = None
+                self.load_supported = None
                 self.name_label_supported = None
                 self.input_label_supported = None
                 self.calendar_label_supported = None
                 self.usage_label_supported = None
                 self.low_usage_supported = None
                 self.usage_recovery_supported = None
+                self.connection_supported = None
                 self.status = "Disconnected; retrying"
                 # Keep the newest snapshot, but do not let updates interrupt
                 # the retry interval while the device is unreachable.

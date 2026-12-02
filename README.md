@@ -46,6 +46,9 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
 - Codex usage warnings show when the signed-in account is near a limit.
   Diogenes hangs a **Be back later** sign when Codex reports a usage block.
+- Built-in connection icons distinguish a Windows internet outage from an
+  unavailable Codex connection on both desktop views and compatible prism firmware.
+- Amber corner indicators show sustained CPU, single-logical-processor, and GPU load.
 - Experimental Codex approval alerts can show **Input needed** on the desktop
   and prism for chats on a shared local App Server. See [setup and limits](docs/PROTOTYPE.md#experimental-approvals-from-a-shared-app-server).
 - A movable, always-on-top floating view; open it with **Ctrl+M**.

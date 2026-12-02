@@ -50,6 +50,9 @@ uint8_t drivenBrightness = 255;
 bool alertPulses = false;
 unsigned long pulseStarted = 0, lastPulseUpdate = 0;
 uint16_t idleSleepMinutes = 0;
+uint8_t loadFlags = 0;
+uint8_t drawnLoadFlags = 0;
+constexpr uint8_t CPU_BUSY = 1, CORE_BUSY = 2, GPU_BUSY = 4;
 uint32_t idleSince = 0;
 bool idleSleepLatched = false;
 constexpr uint16_t MAX_IDLE_SLEEP_MINUTES = 1440;
@@ -64,6 +67,7 @@ uint8_t drawnUsageArt = UINT8_MAX;
 LocalCountdown countdown;
 uint32_t drawnCountdownSecond = UINT32_MAX;
 const char *drawnLowArtwork = nullptr;
+const char *drawnConnectionIcon = "NONE";
 
 constexpr uint32_t brightnessDuty(uint8_t percent) {
   uint32_t duty = (uint32_t(percent) * percent * BACKLIGHT_PWM_MAX + 5000) / 10000;
@@ -81,7 +85,7 @@ static_assert(!idleSleepDue(59999, 0, 1) && idleSleepDue(60000, 0, 1) &&
               "Invalid idle sleep timing");
 
 bool isIdleSleeping(uint32_t now) {
-  return !countdown.installed() && state == "IDLE" && pendingAlerts == 0 && idleSleepMinutes &&
+  return !countdown.installed() && state == "IDLE" && pendingAlerts == 0 && !loadFlags && idleSleepMinutes &&
          (idleSleepLatched || idleSleepDue(now, idleSince, idleSleepMinutes));
 }
 
@@ -118,6 +122,10 @@ bool isLowIdle(const String &value) {
 
 bool isUsageState(const String &value) {
   return isUsageExhausted(value) || isUsageRecovery(value) || isLowIdle(value) || isLowWorking(value);
+}
+
+bool isConnectionState(const String &value) {
+  return value == "NO INTERNET" || value == "CODEX OFFLINE" || value == "SERVICE OFFLINE" || value == "OFFLINE";
 }
 
 bool showLocalCompletion() {
@@ -280,9 +288,9 @@ void drawFooter() {
   const unsigned long shownSeconds = local ? countdown.seconds(now) : seconds;
   const int shownFraction = local ? countdown.fraction(now) : fraction;
   drawnCountdownSecond = local ? shownSeconds : UINT32_MAX;
-  bool attentionColor = isAttentionState(shown) || isNameState(shown) ||
+  bool attentionColor = isAttentionState(shown) || isNameState(shown) || isConnectionState(shown) ||
                         (isUsageState(shown) && !isUsageRecovery(shown));
-  uint16_t color = shown == "OFFLINE" ? TFT_DARKGREY : attentionColor ? TFT_ORANGE : TFT_CYAN;
+  uint16_t color = attentionColor ? TFT_ORANGE : TFT_CYAN;
   display.fillRect(0, 208, 240, 32, TFT_BLACK);
   display.setTextColor(color, TFT_BLACK);
   if (count) {
@@ -294,7 +302,8 @@ void drawFooter() {
     display.drawString(badge, 224, 215, 2);
   } else {
     display.setTextDatum(middle_center);
-    display.drawString(shown, 120, isUsageState(shown) ? 215 : 213, isUsageState(shown) ? 2 : 1);
+    bool large = isUsageState(shown) || isConnectionState(shown);
+    display.drawString(shown, 120, large ? 215 : 213, large ? 2 : 1);
   }
   if (shownPhase != "N" && shown != "OFFLINE") {
     char clock[32];
@@ -319,6 +328,26 @@ void drawReplyBadge() {
     display.setTextColor(TFT_BLACK, green);
     display.drawString(parkedReplies >= 100 ? String("99+") : String(parkedReplies), 219, 21, 2);
   }
+}
+
+bool drawLoadBadge(int x, const char *text) {
+  display.drawFastHLine(x, 191, 50, TFT_ORANGE);
+  display.drawFastHLine(x, 198, 50, TFT_ORANGE);
+  display.fillRect(x + 3, 185, 44, 21, TFT_BLACK);
+  display.drawRect(x + 3, 185, 44, 21, TFT_ORANGE);
+  display.setTextDatum(middle_center);
+  display.setTextColor(TFT_ORANGE, TFT_BLACK);
+  return display.drawString(text, x + 25, 195, 2) > 0;
+}
+
+void drawLoadBadges() {
+  drawnLoadFlags = 0;
+  if (loadFlags & CPU_BUSY) {
+    if (drawLoadBadge(4, "CPU")) drawnLoadFlags |= CPU_BUSY;
+  } else if ((loadFlags & CORE_BUSY) && drawLoadBadge(4, "CPU 1")) {
+    drawnLoadFlags |= CORE_BUSY;
+  }
+  if ((loadFlags & GPU_BUSY) && drawLoadBadge(186, "GPU")) drawnLoadFlags |= GPU_BUSY;
 }
 
 uint8_t usageArtworkFrame() {
@@ -355,9 +384,16 @@ void drawPet() {
   const String shown = displayedState();
   drawnLowArtwork = nullptr;
   drawnUsageArt = UINT8_MAX;
+  drawnConnectionIcon = "NONE";
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
-  if (isUsageExhausted(shown) || isUsageRecovery(shown)) {
+  if (isConnectionState(shown)) {
+    if (shown == "NO INTERNET" || shown == "OFFLINE") {
+      if (display.drawPng(connection_network, sizeof(connection_network), 16, 0)) drawnConnectionIcon = "NETWORK";
+    } else {
+      if (display.drawPng(connection_service, sizeof(connection_service), 16, 0)) drawnConnectionIcon = "SERVICE";
+    }
+  } else if (isUsageExhausted(shown) || isUsageRecovery(shown)) {
     drawUsageFrame();
   } else if (isLowWorking(shown) || isLowIdle(shown)) {
     const bool working = isLowWorking(shown);
@@ -394,6 +430,7 @@ void drawPet() {
   else
     display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
   drawReplyBadge();
+  drawLoadBadges();
   drawFooter();
 }
 
@@ -480,6 +517,10 @@ void handleCommand(const String& line) {
                         String(isIdleSleeping(millis()) ? 1 : 0) + " " + String(drivenBrightness));
   } else if (line == "STATE?") {
     Serial.println("OK " + displayedState());
+  } else if (line == "LOAD?") {
+    Serial.println("OK " + String(loadFlags));
+  } else if (line == "INDICATORS?") {
+    Serial.println(String("OK ") + drawnConnectionIcon + " " + String(drawnLoadFlags));
   } else if (line == "LOWDRAW?") {
     Serial.println(String("OK ") + (drawnLowArtwork ? drawnLowArtwork : "NONE"));
   } else if (line == "TIMER?") {
@@ -608,6 +649,9 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS RECOVERY") {
         client.println("OK RECOVERY"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS HEALTH") {
+        client.println("OK HEALTH"); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.substring(tab + 1) == "CAPS BADGE") {
         client.println("OK V7"); client.stop(); incoming = ""; break;
       }
@@ -617,6 +661,9 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS TIMER") {
         client.println("OK V9"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS LOAD") {
+        client.println("OK V10"); client.stop(); incoming = ""; break;
+      }
       int t2 = incoming.indexOf('\t', tab + 1), t3 = incoming.indexOf('\t', t2 + 1);
       int t4 = incoming.indexOf('\t', t3 + 1), t5 = incoming.indexOf('\t', t4 + 1);
       int t6 = incoming.indexOf('\t', t5 + 1), t7 = incoming.indexOf('\t', t6 + 1);
@@ -624,7 +671,8 @@ void loop() {
       String next = incoming.substring(t2 + 1, t3), nextPhase = incoming.substring(t3 + 1, t4);
       String version = incoming.substring(tab + 1, t2);
       String secondsText = incoming.substring(t4 + 1, t5);
-      bool localProtocol = version == "V9";
+      bool loadProtocol = version == "V10";
+      bool localProtocol = version == "V9" || loadProtocol;
       bool sleepProtocol = version == "V8" || localProtocol;
       bool badgeProtocol = version == "V7" || sleepProtocol;
       bool countProtocol = version == "V6" || badgeProtocol;
@@ -638,6 +686,10 @@ void loop() {
       int t14 = t13 < 0 ? -1 : incoming.indexOf('\t', t13 + 1);
       int t15 = t14 < 0 ? -1 : incoming.indexOf('\t', t14 + 1);
       int t16 = t15 < 0 ? -1 : incoming.indexOf('\t', t15 + 1);
+      int t17 = !loadProtocol || t16 < 0 ? -1 : incoming.indexOf('\t', t16 + 1);
+      const String loadText = loadProtocol && t17 > t16 ? incoming.substring(t17 + 1) : "";
+      const bool validLoad = !loadProtocol ||
+                             (loadText.length() == 1 && loadText[0] >= '0' && loadText[0] <= '7');
       String pulseFlag = countProtocol && t10 > t9 ? incoming.substring(t9 + 1, t10) : "";
       String countText = countProtocol && t10 >= 0 ?
         (badgeProtocol ? incoming.substring(t10 + 1, t11) : incoming.substring(t10 + 1)) : "0";
@@ -653,7 +705,7 @@ void loop() {
       bool timerPulses = false, validCountdown = !localProtocol;
       if (localProtocol && t13 > t12 && t14 > t13 && t15 > t14 && t16 > t15) {
         const String id = incoming.substring(t13 + 1, t14);
-        const String motion = incoming.substring(t16 + 1);
+        const String motion = loadProtocol ? incoming.substring(t16 + 1, t17) : incoming.substring(t16 + 1);
         run = countdownIdentity(id);
         timerPulses = motion == "1";
         validCountdown = countdownMilliseconds(incoming.substring(t14 + 1, t15), leftMs) &&
@@ -670,7 +722,7 @@ void loop() {
       bool allowed = next == "IDLE" || next == "WORKING TEST" || next == "TIMER RUNNING" ||
                      isAttentionState(next) || isNameState(next) || next == "TIMER DONE" || next == "REPLY TEST" ||
                      next == "CODEX WORKING" || next == "CODEX READY" || next == "CODEX INTERRUPTED" ||
-                     (countProtocol && isUsageState(next));
+                     (countProtocol && (isUsageState(next) || (next != "OFFLINE" && isConnectionState(next))));
       bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
                         nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
       bool validExtension = countProtocol ?
@@ -681,7 +733,8 @@ void loop() {
         t9 < 0;
       if (paired && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
           (version == "V2" || (version == "V3" && t6 > t5 && t7 > t6 && t8 < 0) ||
-           (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) && allowed && validPhase && validCountdown &&
+           (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) &&
+          allowed && validPhase && validCountdown && validLoad &&
           digitsOnly(secondsText) && digitsOnly(fractionText) &&
           secondsText.toInt() <= 3599999 && fractionText.toInt() <= 1000) {
         if (version == "V3" && !setScheduledBrightness(incoming.substring(t6 + 1, t7), incoming.substring(t7 + 1))) {
@@ -724,9 +777,11 @@ void loop() {
         unsigned int nextPending = countText.toInt(), nextReplies = replyText.toInt();
         uint16_t nextIdleMinutes = sleepText.toInt();
         bool badgeChanged = parkedReplies != nextReplies;
+        uint8_t nextLoadFlags = loadText.toInt();
+        bool loadChanged = loadFlags != nextLoadFlags;
         if (changed || viewChanged || nextPhase != phase || nextSeconds != seconds ||
             nextFraction != fraction || nextPending != pendingAlerts || badgeChanged ||
-            nextIdleMinutes != idleSleepMinutes) {
+            loadChanged || nextIdleMinutes != idleSleepMinutes) {
           restartIdleTimer(lastMessage);
         }
         idleSleepMinutes = nextIdleMinutes;
@@ -734,7 +789,8 @@ void loop() {
         state = next; phase = nextPhase; seconds = nextSeconds; fraction = nextFraction;
         pendingAlerts = nextPending;
         parkedReplies = nextReplies;
-        if (changed || viewChanged || usageMotionChanged || (badgeChanged && !parkedReplies) ||
+        loadFlags = nextLoadFlags;
+        if (changed || viewChanged || usageMotionChanged || loadChanged || (badgeChanged && !parkedReplies) ||
             localWasVisible != showLocalCompletion()) {
           drawPet();
         } else {
@@ -755,6 +811,7 @@ void loop() {
     usageAnimation = false;
     pendingAlerts = 0;
     parkedReplies = 0;
+    loadFlags = 0;
     restartIdleTimer(millis());
     drawPet();
   }
@@ -773,6 +830,7 @@ void loop() {
       usageFrame = nextFrame;
       drawUsageFrame();
       if (symbolView) drawReplyBadge();
+      drawLoadBadges();
     }
   }
   updateDisplayBrightness(millis());

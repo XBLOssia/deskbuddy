@@ -9,11 +9,103 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from deskbuddy.codex_usage import UsageReading
+from deskbuddy.connectivity import connection_issue
 from deskbuddy.model import Model
 from deskbuddy.prism import LINK_INTERVAL_SECONDS, PrismLink, display_state, display_snapshot, load_pairing
+from deskbuddy.system_load import CORE_BUSY, GPU_BUSY
 
 
 class PrismTest(unittest.TestCase):
+    def test_load_flag_changes_keep_timer_and_alerts_and_fall_back_for_legacy(self):
+        for capability, version in ((b"OK V10", "V10"), (b"ERR", "V9")):
+            sent = queue.Queue()
+
+            def exchange(link, message):
+                sent.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS LOAD\n"):
+                    return capability
+                if message.endswith("\tCAPS TIMER\n"):
+                    return b"OK V9"
+                if message.endswith("\tCAPS INPUT\n"):
+                    return b"OK INPUT"
+                return b"OK"
+
+            with self.subTest(version=version), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                    model = Model()
+                    model.start_timer()
+                    timer = (model.countdown_run, model.timer.anchor + model.timer.value, 1500000)
+                    snapshot = ("INPUT NEEDED", "RD", 42, 525, 2, 1)
+                    link.set_snapshot(snapshot, countdown=timer, load_flags=CORE_BUSY | GPU_BUSY)
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS LOAD\n"))
+                    if version == "V9":
+                        self.assertTrue(sent.get(timeout=2).endswith("\tCAPS TIMER\n"))
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS INPUT\n"))
+                    message = sent.get(timeout=2)
+                    self.assertIn(f"\t{version}\tINPUT NEEDED\tRD\t42\t525\tN\tnone\tkeep\t0\t2\t1\t0\t", message)
+                    self.assertIn(f"\t{model.countdown_run}\t", message)
+                    self.assertTrue(message.endswith("\t1500000\t0\t6\n" if version == "V10" else "\t1500000\t0\n"))
+                    link.set_snapshot(snapshot, countdown=timer)
+                    cleared = sent.get(timeout=2)
+                    if version == "V10":
+                        self.assertTrue(cleared.endswith("\t1500000\t0\t0\n"))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
+    def test_connection_state_preserves_timer_and_yields_to_alerts(self):
+        model = Model()
+        self.assertIsNone(connection_issue(None, {"Codex": None}))
+        model.start_timer()
+        model.connection_issue = connection_issue(False, {"Codex": False})
+        self.assertEqual(model.mood(), "connection")
+        self.assertEqual(model.status(), "No internet connection")
+        self.assertEqual(display_snapshot(model, True)[:2], ("NO INTERNET", "RD"))
+        self.assertNotIn("connection_issue", model.snapshot())
+        model.connection_issue = connection_issue(True, {"Codex": False})
+        self.assertEqual(display_state(model), "CODEX OFFLINE")
+        model.test_name()
+        self.assertEqual(display_state(model), "NAME TEST")
+        model.clear_simulations()
+        model.connection_issue = connection_issue(True, {"Codex": True, "ComfyUI": False})
+        self.assertEqual(model.status(), "ComfyUI unavailable")
+        self.assertEqual(display_state(model), "SERVICE OFFLINE")
+        model.connection_issue = connection_issue(True, {"Codex": True, "ComfyUI": True})
+        self.assertEqual(display_state(model), "TIMER RUNNING")
+
+    def test_connection_capability_preserves_countdown_and_clears_on_recovery(self):
+        for capability, state in ((b"OK HEALTH", "CODEX OFFLINE"), (b"ERR", "TIMER RUNNING")):
+            sent = queue.Queue()
+
+            def exchange(link, message):
+                sent.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS HEALTH\n"):
+                    return capability
+                return b"OK"
+
+            with self.subTest(capability=capability), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                    link.set_snapshot(("CODEX OFFLINE", "RD", 42, 525, 2, 0))
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS HEALTH\n"))
+                    message = sent.get(timeout=2)
+                    self.assertIn(f"\tV6\t{state}\tRD\t42\t525\t", message)
+                    self.assertTrue(message.endswith("\t0\t2\n"))
+                    link.set_snapshot(("IDLE", "N", 0, 0, 0, 0))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
+
     def test_status_preserves_alert_priority_and_marks_tests(self):
         model = Model()
         self.assertEqual(display_state(model), 'IDLE')

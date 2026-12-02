@@ -23,7 +23,9 @@ from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, sa
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
-from .codex_usage import UsageMonitor, UsageReading, UsageTransition
+from .codex_usage import UsageMonitor, UsageProbe, UsageReading, UsageTransition
+from .connection_icons import draw_connection_icon
+from .connectivity import NetworkMonitor, connection_issue
 from .google_calendar import GoogleCalendarSync
 from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
 from .pet_library import PetLibrary
@@ -34,6 +36,7 @@ from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
 from .sprites import PetAppearance, PetSpriteSheet, closing_frame
 from .symbols import draw_symbol, exhausted_frame_ms, recovery_frame_ms
+from .system_load import CORE_BUSY, CPU_BUSY, GPU_BUSY, LoadMonitor
 from .startup import set_startup_enabled, startup_enabled
 from .tray import TrayNotReadyError, WindowsTray, load_tray_tools
 from .window_layout import ScrollPane, fit_window, maximize_or_restore
@@ -141,7 +144,21 @@ class Buddy(tk.Canvas):
             self.create_text(px(219), px(21), text=str(count) if count < 100 else "99+",
                              font=(FONT, 11, "bold"), fill=BG, tags="finished_replies")
 
-    def draw(self, mood, animate=False, *, low_usage=False, closed_working=False):
+    def draw_load_badges(self, flags):
+        cpu = "CPU" if flags & CPU_BUSY else "CPU 1" if flags & CORE_BUSY else ""
+        for left, text in ((4, cpu), (186, "GPU" if flags & GPU_BUSY else "")):
+            if not text:
+                continue
+            tags = ("load_badge", "cpu_load" if left == 4 else "gpu_load")
+            self.create_rectangle(px(left + 3), px(214), px(left + 47), px(235),
+                                  fill=BG, outline=AMBER, width=px(2), tags=tags)
+            for pin in (220, 229):
+                self.create_line(px(left), px(pin), px(left + 50), px(pin),
+                                 fill=AMBER, tags=tags)
+            self.create_rectangle(px(left + 5), px(216), px(left + 45), px(233), fill=BG, outline=BG, tags=tags)
+            self.create_text(px(left + 25), px(224), text=text, font=(FONT, 9, "bold"), fill=AMBER, tags=tags)
+
+    def draw(self, mood, animate=False, *, low_usage=False, closed_working=False, connection=None):
         self.delete("all")
         usage_scene = mood in ("exhausted", "recovery")
         recovering = mood == "recovery"
@@ -151,6 +168,9 @@ class Buddy(tk.Canvas):
             self.last_mood = mood
         self.animated_usage = animated_usage
         self.usage_in_motion = False
+        if connection:
+            draw_connection_icon(self, connection.icon, px(240))
+            return
         elapsed = time.monotonic() - self.animation_start
         tick = int(elapsed * 6)
         look = f"low_{mood}" if low_usage and mood in ("idle", "working") else mood
@@ -300,6 +320,10 @@ class App:
         self.approval_observer = None
         self.usage_monitor = None
         self.usage_preview = None
+        self.network_monitor = NetworkMonitor()
+        self.connection_preview = None
+        self.load_monitor = LoadMonitor()
+        self.load_preview = None
         self.live_usage_transition = UsageTransition()
         self.test_usage_transition = UsageTransition()
         self.activity_seen = False
@@ -521,6 +545,8 @@ class App:
                                    ("Test name alert  F1", self.name_alert),
                                    ("Test calendar alert", self.calendar_alert),
                                    ("Cycle usage test", self.cycle_usage_test),
+                                   ("Cycle connection test", self.cycle_connection_test),
+                                   ("Cycle load test", self.cycle_load_test),
                                    ("Clear test signals", self.clear_simulations))
         ]
         for index, action in enumerate(test_buttons):
@@ -1268,6 +1294,8 @@ class App:
 
     def clear_simulations(self):
         self.usage_preview = None
+        self.connection_preview = None
+        self.load_preview = None
         self.test_usage_transition = UsageTransition()
         self.model.clear_simulations()
         self.changed()
@@ -1282,6 +1310,16 @@ class App:
         else:
             self.usage_preview = None
             self.test_usage_transition = UsageTransition()
+        self.render()
+
+    def cycle_connection_test(self):
+        phases = {None: "network", "network": "service", "service": None}
+        self.connection_preview = phases[self.connection_preview]
+        self.render()
+
+    def cycle_load_test(self):
+        phases = (None, CPU_BUSY, CORE_BUSY, GPU_BUSY, CPU_BUSY | GPU_BUSY)
+        self.load_preview = phases[(phases.index(self.load_preview) + 1) % len(phases)]
         self.render()
 
     def change_motion(self):
@@ -1434,7 +1472,13 @@ class App:
         self.render()
 
     def render(self):
-        live = self.usage_monitor.reading if self.usage_monitor else None
+        codex = self.usage_monitor.snapshot if self.usage_monitor else UsageProbe()
+        internet, services = self.network_monitor.internet, {"Codex": codex.reachable}
+        if self.connection_preview:
+            internet = self.connection_preview != "network"
+            services["Codex"] = False
+        self.model.connection_issue = issue = connection_issue(internet, services)
+        live = codex.reading
         now = self.model.timer_clock()
         working = bool(self.model.counts()[0] or self.model.timer.running)
         recovering = self.live_usage_transition.observe(live, working, now)
@@ -1465,11 +1509,12 @@ class App:
             widget.config(state="disabled" if self.started else "normal", disabledbackground=CARD, disabledforeground=MUTED)
         self.mode_select.config(state="disabled" if self.started else "readonly")
         mood = self.model.mood(attention)
+        load_flags = self.load_monitor.flags if self.load_preview is None else self.load_preview
         low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
         if self.prism:
             self.prism.set_usage_animation(not self.model.reduced_motion)
             self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value),
-                                    countdown=countdown_snapshot(self.model))
+                                    countdown=countdown_snapshot(self.model), load_flags=load_flags)
             extra = self.schedule_error or self.schedule_target_text
             lines = [f"Prism: {self.prism.status}"]
             timer_status = self.prism.countdown_status()
@@ -1489,6 +1534,10 @@ class App:
                 lines.append("Codex usage labels require newer prism firmware.")
             if low_usage and self.prism.low_usage_supported is False:
                 lines.append("Red usage artwork requires newer prism firmware.")
+            if issue and self.prism.connection_supported is False:
+                lines.append("Connection artwork requires newer prism firmware.")
+            if load_flags and self.prism.load_supported is False:
+                lines.append("CPU and GPU indicators require newer prism firmware.")
             self.prism_status.config(text="\n".join(lines))
         else:
             self.prism_status.config(text="Prism: not paired" + (f"\n{self.schedule_error}" if self.schedule_error else ''))
@@ -1501,14 +1550,18 @@ class App:
         repeats = f"  (×{current.count})" if current and current.count > 1 else ""
         status = self.model.status(attention)
         usage = self.model.codex_usage.label if self.model.codex_usage else ""
-        buddy_caption = f"{status}\n{usage}" if usage and usage != status else status
+        connection_label = issue.label if issue else ""
+        cpu = "CPU busy" if load_flags & CPU_BUSY else "One logical CPU busy" if load_flags & CORE_BUSY else ""
+        hardware = " · ".join(part for part in (cpu, "GPU busy" if load_flags & GPU_BUSY else "") if part)
+        notes = tuple(value for value in (connection_label, usage, hardware) if value and value != status)
+        buddy_caption = "\n".join((status, *notes))
         self.activity_label.config(text=self.activity_status())
         self.microphone_label.config(text=self.microphone_status())
         signature = (mood, buddy_caption, self.foreground_key, len(parked), tuple(self.model.counts()),
                      tuple((a.key, a.count) for a in queue),
                      tuple((k, v.turn, v.status) for k, v in self.model.sessions.items()))
         if signature != self.last_render:
-            self.buddy_status.config(text=buddy_caption, fg=AMBER if usage else TEXT)
+            self.buddy_status.config(text=buddy_caption, fg=AMBER if usage or issue else TEXT)
             self.alert_count.config(text=pending)
             working, waiting, replies = self.model.counts()
             self.counters.config(text=f"{working} working   ·   {waiting} need input   ·   {replies} unread")
@@ -1551,15 +1604,17 @@ class App:
                 self.queue_label.config(text=breakdown)
                 self.ack_button.config(state="disabled", text="Got it")
             self.last_render = signature
-        self.buddy.draw(mood, not self.model.reduced_motion, low_usage=low_usage,
-                        closed_working=self.model.usage_closed_working)
+        artwork = {"low_usage": low_usage, "closed_working": self.model.usage_closed_working,
+                   "connection": issue if mood == "connection" else None}
+        self.buddy.draw(mood, not self.model.reduced_motion, **artwork)
         self.buddy.draw_reply_badge(len(parked))
+        self.buddy.draw_load_badges(load_flags)
         self.sync_alert_queue(attention)
         if self.compact is not None:
-            self.compact_buddy.draw(mood, not self.model.reduced_motion, low_usage=low_usage,
-                                    closed_working=self.model.usage_closed_working)
+            self.compact_buddy.draw(mood, not self.model.reduced_motion, **artwork)
             self.compact_buddy.draw_reply_badge(len(parked))
-            self.compact_status.config(text=status + repeats, fg=AMBER if usage == status else TEXT)
+            self.compact_buddy.draw_load_badges(load_flags)
+            self.compact_status.config(text=status + repeats, fg=AMBER if status in (usage, connection_label) else TEXT)
             self.compact_clock.config(text=f"{clock_text(shown)}  ·  {self.task.get() if not self.started else t.label}")
             self.compact_progress["value"] = self.progress["value"]
             if current:
@@ -1567,9 +1622,7 @@ class App:
             else:
                 source = self.activity_status().split("\n")[0] if self.activity_receiver else "AI test signals only"
             badge = f"{pending} · {source}" if source else pending
-            show_usage = usage and usage != status
-            self.compact_badge.config(text=f"{badge}\n{usage}" if show_usage else badge,
-                                      fg=AMBER if show_usage else MUTED)
+            self.compact_badge.config(text="\n".join((badge, *notes)), fg=AMBER if notes else MUTED)
             self.compact_mic_status.config(text=self.microphone_status())
             self.compact_ack.config(state=self.ack_button.cget("state"),
                                     text=self.ack_button.cget("text"))
@@ -1717,6 +1770,8 @@ class App:
         self.model.tick()
         self.persist()
         self.running = False
+        self.network_monitor.close()
+        self.load_monitor.close()
         if self.tray:
             self.tray.close()
         self.stop_activity_receiver()

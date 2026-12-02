@@ -96,6 +96,7 @@ class Model:
         self.closed_codex_sessions: set[str] = set()
         self.seen_codex_turns: set[tuple[str, str]] = set()
         self.codex_usage = None
+        self.connection_issue = None
         self.usage_closed_working = False
         self.usage_recovering = False
         self.reduced_motion = True
@@ -256,6 +257,8 @@ class Model:
         working, waiting, _ = self.counts()
         if waiting:
             return "attention"
+        if self.connection_issue:
+            return "connection"
         if self.codex_usage and self.codex_usage.level == "exhausted":
             return "exhausted"
         if self.usage_recovering:
@@ -269,6 +272,8 @@ class Model:
         working, waiting, _ = self.counts()
         if waiting:
             return "Demo session still needs input"
+        if self.connection_issue:
+            return self.connection_issue.label
         if self.codex_usage and self.codex_usage.level == "exhausted":
             return self.codex_usage.label
         if self.usage_recovering:

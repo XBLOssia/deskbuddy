@@ -27,19 +27,46 @@ def verify_ui():
     from unittest.mock import patch
     from deskbuddy.app import App, px
     from deskbuddy.codex_activity import ActivityScope
+    from deskbuddy.codex_usage import UsageProbe
     from deskbuddy.model import load_state
     from deskbuddy.name_listener import NameAlertSettings
     from deskbuddy.schedule_settings import read_schedule
     from deskbuddy.symbols import exhausted_frame_ms
-    with tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory, patch(
-            'deskbuddy.app.UsageMonitor') as usage_monitor:
-        usage_monitor.return_value.reading = None
+    with (tempfile.TemporaryDirectory(prefix='deskbuddy-exe-check-') as directory,
+          patch('deskbuddy.app.UsageMonitor') as usage_monitor,
+          patch('deskbuddy.app.NetworkMonitor') as network_monitor,
+          patch('deskbuddy.app.LoadMonitor') as load_monitor):
+        usage_monitor.return_value.snapshot = UsageProbe()
+        network_monitor.return_value.internet = True
+        load_monitor.return_value.flags = 0
         root = tk.Tk()
         root.withdraw()
         app = App(root, Path(directory) / 'state.json')
         app.view_choice.set('Symbol')
         app.choose_view()
         assert app.buddy.symbol_view and app.buddy._symbol_images
+        app.open_compact()
+        app.cycle_connection_test()
+        assert app.compact_status.cget('text') == 'No internet connection'
+        for buddy in (app.buddy, app.compact_buddy):
+            assert buddy.find_withtag('connection_icon')
+        app.view_choice.set('Character')
+        app.choose_view()
+        app.cycle_connection_test()
+        assert app.compact_status.cget('text') == 'Codex unavailable'
+        for buddy in (app.buddy, app.compact_buddy):
+            assert buddy.find_withtag('connection_icon')
+        app.cycle_connection_test()
+        assert app.compact_status.cget('text') == 'Ready when you are'
+        assert not app.compact_buddy.find_withtag('connection_icon')
+        app.view_choice.set('Symbol')
+        app.choose_view()
+        for cpu, gpu in (("CPU", ""), ("CPU 1", ""), ("", "GPU"), ("CPU", "GPU"), ("", "")):
+            app.cycle_load_test()
+            for buddy in (app.buddy, app.compact_buddy):
+                for tag, expected in (("cpu_load", cpu), ("gpu_load", gpu)):
+                    texts = [buddy.itemcget(i, "text") for i in buddy.find_withtag(tag) if buddy.type(i) == "text"]
+                    assert texts == ([expected] if expected else [])
         app.name_alert()
         app.name_alert()
         app.simulate('approval')

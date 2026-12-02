@@ -200,6 +200,21 @@ driver, including its view and activity.
 To regenerate the red variants, run `python firmware/prism_test/draw_low_usage.py`
 before generating the image header.
 
+Firmware advertising `CAPS HEALTH` → `OK HEALTH` accepts `NO INTERNET`,
+`CODEX OFFLINE`, and `SERVICE OFFLINE`. Both display modes use the same stock
+icons and keep the timer and unread badge visible. Loss of the desktop heartbeat
+uses the Wi-Fi icon with `OFFLINE`. An armed countdown still displays its own
+time and completion while the desktop is unreachable.
+
+`CAPS LOAD` → `OK V10` adds the CPU and GPU lights. V10 appends one digit to the
+V9 snapshot. Bits 1, 2 and 4 represent total CPU, one logical processor, and
+GPU load. `0` clears the lights. The prism draws the steady amber indicators
+above the footer, keeping the timer and unread badge visible. USB `LOAD?`
+reports the current flag value. The lights clear when the desktop link expires.
+USB `INDICATORS?` reports the connection icon and load flags drawn by the
+display driver. When both CPU conditions apply, the total CPU light takes
+precedence and only its bit is reported as drawn.
+
 Finished replies move to a green square at the upper right after 15 seconds.
 The square shows a number for multiple unread finished replies. Acknowledge
 these from either companion window. Use USB `REPLIES?` to read the square's
