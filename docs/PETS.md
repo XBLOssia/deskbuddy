@@ -63,7 +63,7 @@ python -m deskbuddy --pet-sheet 'C:\path\to\pet.png'
 
 The PNG is read in place and is not recolored or overwritten. Both windows use
 it. Native alpha is retained, and the UI adds a separate status border and label.
-Reduced-motion mode uses the first frame; gentle animation is opt-in.
+Gentle animation is on by default. Reduced motion uses the first frame.
 
 Supported PNG layouts are v1 (`1536 by 1872`) and v2 (`1536 by 2288`), using
 `192 by 208` cells and eight columns. The reader checks file size, dimensions

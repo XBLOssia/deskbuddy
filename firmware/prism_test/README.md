@@ -1,9 +1,9 @@
 # Prism hardware proof
 
 This experimental sketch displays bundled Diogenes artwork or enlarged status
-motifs, joins a 2.4 GHz Wi-Fi network, and shows desktop status and timer snapshots. It does
-not yet mirror the selected pet, animate, or handle tap input. The phone hotspot
-and astronaut demo are not part of this firmware.
+motifs, joins a 2.4 GHz Wi-Fi network, and shows desktop status and timer snapshots.
+It supports bundled artwork and configurable motion. The phone hotspot and astronaut
+demo are outside this firmware's scope.
 
 The first physical board was tested with an ESP32-S3, 8 MB PSRAM and a 16 MB
 flash setting on COM3. The image colors and mirrored rotation 6 were confirmed
@@ -199,6 +199,15 @@ USB `LOWDRAW?` reports the red artwork most recently drawn by the display
 driver, including its view and activity.
 To regenerate the red variants, run `python firmware/prism_test/draw_low_usage.py`
 before generating the image header.
+
+`CAPS LOOP` → `OK V11` adds a motion flag after the V10 load field. When
+**Gentle animation** is enabled, the firmware alternates two character poses
+for Idle, Working, and persistent alerts. In Symbol view, the motif moves
+through three poses inside a fixed tile. Red usage warnings use the
+corresponding Idle or Working rhythm. The display changes poses between
+snapshots and keeps badges and the footer visible. USB `MOTIONDRAW?` reports
+the view and drawn frame, from 0 to 1 for Character and 0 to 2 for Symbol.
+The pulse and usage-transition flag is separate.
 
 Firmware advertising `CAPS HEALTH` → `OK HEALTH` accepts `NO INTERNET`,
 `CODEX OFFLINE`, and `SERVICE OFFLINE`. Both display modes use the same stock

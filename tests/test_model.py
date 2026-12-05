@@ -23,6 +23,19 @@ class ModelTests(unittest.TestCase):
         self.model.configure_timer("Focus", minutes, mode)
         self.model.start_timer()
 
+    def test_motion_defaults_on_and_keeps_a_saved_reduced_motion_choice(self):
+        self.assertFalse(self.model.reduced_motion)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'state.json'
+            self.assertFalse(load_state(path).reduced_motion)
+            older = self.model.snapshot()
+            del older['reduced_motion']
+            save_state(path, self.model, snapshot=older)
+            self.assertFalse(load_state(path).reduced_motion)
+            self.model.reduced_motion = True
+            save_state(path, self.model)
+            self.assertTrue(load_state(path).reduced_motion)
+
     def test_pause_resume_excludes_paused_time(self):
         self.start()
         self.clock.now += 15

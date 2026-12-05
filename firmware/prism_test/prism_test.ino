@@ -26,6 +26,7 @@ public:
 };
 PrismDisplay display;
 LGFX_Sprite usageSprite(&display);
+LGFX_Sprite statusSprite(&display);
 Preferences prefs;
 String command;
 WiFiServer server(4210);
@@ -64,6 +65,9 @@ bool usageAnimation = false;
 uint32_t usageStarted = 0;
 uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
 uint8_t drawnUsageArt = UINT8_MAX;
+bool statusLoop = false;
+uint32_t statusLoopStarted = 0;
+uint8_t drawnStatusFrame = UINT8_MAX;
 LocalCountdown countdown;
 uint32_t drawnCountdownSecond = UINT32_MAX;
 const char *drawnLowArtwork = nullptr;
@@ -319,35 +323,35 @@ void drawFooter() {
   }
 }
 
-void drawReplyBadge() {
+void drawReplyBadge(lgfx::LGFXBase &target) {
   if (!parkedReplies) return;
-  const uint16_t green = display.color565(80, 225, 113);
-  display.fillRect(202, 4, 34, 34, green);
+  const uint16_t green = target.color565(80, 225, 113);
+  target.fillRect(202, 4, 34, 34, green);
   if (parkedReplies > 1) {
-    display.setTextDatum(middle_center);
-    display.setTextColor(TFT_BLACK, green);
-    display.drawString(parkedReplies >= 100 ? String("99+") : String(parkedReplies), 219, 21, 2);
+    target.setTextDatum(middle_center);
+    target.setTextColor(TFT_BLACK, green);
+    target.drawString(parkedReplies >= 100 ? String("99+") : String(parkedReplies), 219, 21, 2);
   }
 }
 
-bool drawLoadBadge(int x, const char *text) {
-  display.drawFastHLine(x, 191, 50, TFT_ORANGE);
-  display.drawFastHLine(x, 198, 50, TFT_ORANGE);
-  display.fillRect(x + 3, 185, 44, 21, TFT_BLACK);
-  display.drawRect(x + 3, 185, 44, 21, TFT_ORANGE);
-  display.setTextDatum(middle_center);
-  display.setTextColor(TFT_ORANGE, TFT_BLACK);
-  return display.drawString(text, x + 25, 195, 2) > 0;
+bool drawLoadBadge(lgfx::LGFXBase &target, int x, const char *text) {
+  target.drawFastHLine(x, 191, 50, TFT_ORANGE);
+  target.drawFastHLine(x, 198, 50, TFT_ORANGE);
+  target.fillRect(x + 3, 185, 44, 21, TFT_BLACK);
+  target.drawRect(x + 3, 185, 44, 21, TFT_ORANGE);
+  target.setTextDatum(middle_center);
+  target.setTextColor(TFT_ORANGE, TFT_BLACK);
+  return target.drawString(text, x + 25, 195, 2) > 0;
 }
 
-void drawLoadBadges() {
+void drawLoadBadges(lgfx::LGFXBase &target) {
   drawnLoadFlags = 0;
   if (loadFlags & CPU_BUSY) {
-    if (drawLoadBadge(4, "CPU")) drawnLoadFlags |= CPU_BUSY;
-  } else if ((loadFlags & CORE_BUSY) && drawLoadBadge(4, "CPU 1")) {
+    if (drawLoadBadge(target, 4, "CPU")) drawnLoadFlags |= CPU_BUSY;
+  } else if ((loadFlags & CORE_BUSY) && drawLoadBadge(target, 4, "CPU 1")) {
     drawnLoadFlags |= CORE_BUSY;
   }
-  if ((loadFlags & GPU_BUSY) && drawLoadBadge(186, "GPU")) drawnLoadFlags |= GPU_BUSY;
+  if ((loadFlags & GPU_BUSY) && drawLoadBadge(target, 186, "GPU")) drawnLoadFlags |= GPU_BUSY;
 }
 
 uint8_t usageArtworkFrame() {
@@ -360,11 +364,11 @@ void drawUsageFrame() {
   const uint8_t frame = usageArtworkFrame();
   drawnUsageArt = UINT8_MAX;
   if (symbolView) {
-    const UsageFrame &image = usage_symbols[art][frame];
+    const ArtworkFrame &image = usage_symbols[art][frame];
     if (display.drawPng(image.data, image.size, 16, 0)) drawnUsageArt = art;
     return;
   }
-  const UsageFrame &pot = usage_pots[art];
+  const ArtworkFrame &pot = usage_pots[art];
   const UsageLayer &motion = usage_layers[frame];
   if (usageSprite.getBuffer() || usageSprite.createSprite(192, 208)) {
     const bool base = usageSprite.drawJpg(pot.data, pot.size, 0, 0);
@@ -380,10 +384,63 @@ void drawUsageFrame() {
   if (base && layer) drawnUsageArt = art;
 }
 
+StatusRole statusRole(const String &shown) {
+  if (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING" || isLowWorking(shown))
+    return WORKING_ART;
+  if (isAttentionState(shown)) return ATTENTION_ART;
+  if (isNameState(shown)) return NAME_ART;
+  if (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY") return DONE_ART;
+  return IDLE_ART;
+}
+
+uint8_t statusArtworkFrame(StatusRole role, uint32_t now) {
+  const StatusLoop &motion = status_loops[role];
+  const uint16_t cycle = motion.rest + (symbolView ? SYMBOL_MOTION_FRAMES * SYMBOL_POSE_MS : motion.alternate);
+  const uint16_t phase = (now - statusLoopStarted) % cycle;
+  if (phase < motion.rest) return 0;
+  return symbolView ? 1 + (phase - motion.rest) / SYMBOL_POSE_MS : 1;
+}
+
+bool drawStatusArtwork(lgfx::LGFXBase &target, const String &shown, StatusRole role, uint8_t frame) {
+  const bool low = isLowIdle(shown) || isLowWorking(shown);
+  const bool working = role == WORKING_ART;
+  if (symbolView) {
+    const uint8_t row = low ? LOW_SYMBOL_MOTION + working : uint8_t(role);
+    const ArtworkFrame &tile = frame ? symbol_poses[row][frame - 1] :
+                               low ? low_symbols[working] : status_symbols[role];
+    if (!target.drawPng(tile.data, tile.size, 16, 0)) return false;
+    if (low) drawnLowArtwork = working ? "SYMBOL WORKING" : "SYMBOL IDLE";
+  } else {
+    const int dx = frame ? status_loops[role].x : 0;
+    const int dy = frame ? status_loops[role].y : 0;
+    const ArtworkFrame &portrait = status_portraits[role];
+    if (!target.drawJpg(portrait.data, portrait.size, 24 + dx, dy)) return false;
+    if (low) {
+      const bool red = working ?
+        target.drawPng(pet_low_working, sizeof(pet_low_working), 24 + dx + pet_low_working_x, dy + pet_low_working_y) :
+        target.drawPng(pet_low_idle, sizeof(pet_low_idle), 24 + dx + pet_low_idle_x, dy + pet_low_idle_y);
+      if (!red) return false;
+      drawnLowArtwork = working ? "CHARACTER WORKING" : "CHARACTER IDLE";
+    }
+  }
+  return true;
+}
+
+bool drawStatusLoop(const String &shown, StatusRole role, uint8_t frame) {
+  statusSprite.fillSprite(TFT_BLACK);
+  if (!drawStatusArtwork(statusSprite, shown, role, frame)) return false;
+  drawReplyBadge(statusSprite);
+  drawLoadBadges(statusSprite);
+  statusSprite.pushSprite(0, 0);
+  drawnStatusFrame = frame;
+  return true;
+}
+
 void drawPet() {
   const String shown = displayedState();
   drawnLowArtwork = nullptr;
   drawnUsageArt = UINT8_MAX;
+  drawnStatusFrame = UINT8_MAX;
   drawnConnectionIcon = "NONE";
   display.setRotation(4 + (prefs.getUChar("rotation", 2) % 4));
   display.fillScreen(TFT_BLACK);
@@ -395,42 +452,17 @@ void drawPet() {
     }
   } else if (isUsageExhausted(shown) || isUsageRecovery(shown)) {
     drawUsageFrame();
-  } else if (isLowWorking(shown) || isLowIdle(shown)) {
-    const bool working = isLowWorking(shown);
-    if (symbolView) {
-      const bool drawn = working ? display.drawPng(symbol_low_working, sizeof(symbol_low_working), 16, 0)
-                                 : display.drawPng(symbol_low_idle, sizeof(symbol_low_idle), 16, 0);
-      if (drawn) drawnLowArtwork = working ? "SYMBOL WORKING" : "SYMBOL IDLE";
-    } else {
-      const bool base = working ? display.drawJpg(pet_working, sizeof(pet_working), 24, 0)
-                                : display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
-      const bool red = working ?
-        display.drawPng(pet_low_working, sizeof(pet_low_working), 24 + pet_low_working_x, pet_low_working_y) :
-        display.drawPng(pet_low_idle, sizeof(pet_low_idle), 24 + pet_low_idle_x, pet_low_idle_y);
-      if (base && red) drawnLowArtwork = working ? "CHARACTER WORKING" : "CHARACTER IDLE";
+  } else {
+    const StatusRole role = statusRole(shown);
+    if (statusLoop && (statusSprite.getBuffer() || statusSprite.createSprite(240, 208)) &&
+        drawStatusLoop(shown, role, statusArtworkFrame(role, millis()))) {
+      drawFooter();
+      return;
     }
-  } else if (symbolView && (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING"))
-    display.drawPng(symbol_working, sizeof(symbol_working), 16, 0);
-  else if (symbolView && isAttentionState(shown))
-    display.drawPng(symbol_attention, sizeof(symbol_attention), 16, 0);
-  else if (symbolView && isNameState(shown))
-    display.drawPng(symbol_name, sizeof(symbol_name), 16, 0);
-  else if (symbolView && (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY"))
-    display.drawPng(symbol_done, sizeof(symbol_done), 16, 0);
-  else if (symbolView)
-    display.drawPng(symbol_idle, sizeof(symbol_idle), 16, 0);
-  else if (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING")
-    display.drawJpg(pet_working, sizeof(pet_working), 24, 0);
-  else if (isAttentionState(shown))
-    display.drawJpg(pet_attention, sizeof(pet_attention), 24, 0);
-  else if (isNameState(shown))
-    display.drawJpg(pet_name, sizeof(pet_name), 24, 0);
-  else if (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY")
-    display.drawJpg(pet_done, sizeof(pet_done), 24, 0);
-  else
-    display.drawJpg(pet_default, sizeof(pet_default), 24, 0);
-  drawReplyBadge();
-  drawLoadBadges();
+    if (drawStatusArtwork(display, shown, role, 0)) drawnStatusFrame = 0;
+  }
+  drawReplyBadge(display);
+  drawLoadBadges(display);
   drawFooter();
 }
 
@@ -523,6 +555,9 @@ void handleCommand(const String& line) {
     Serial.println(String("OK ") + drawnConnectionIcon + " " + String(drawnLoadFlags));
   } else if (line == "LOWDRAW?") {
     Serial.println(String("OK ") + (drawnLowArtwork ? drawnLowArtwork : "NONE"));
+  } else if (line == "MOTIONDRAW?") {
+    if (drawnStatusFrame == UINT8_MAX) Serial.println("OK NONE");
+    else Serial.println(String("OK ") + (symbolView ? "SYMBOL " : "CHARACTER ") + String(drawnStatusFrame));
   } else if (line == "TIMER?") {
     Serial.println(String("OK ") + (countdown.finished() ? "DONE" : countdown.installed() ? "ARMED" : "NONE") +
                    " " + String(countdown.seconds(millis())));
@@ -594,6 +629,7 @@ void setup() {
   if (brightnessReady) brightnessReady = setBrightness(scheduledBrightness && !manualOverride ? scheduledLevel : brightness);
   if (!brightnessReady) { pinMode(BACKLIGHT_PIN, OUTPUT); digitalWrite(BACKLIGHT_PIN, HIGH); }
   display.init();
+  statusSprite.setPsram(true);
   drawPet();
   WiFi.persistent(false);
   WiFi.mode(WIFI_STA);
@@ -664,6 +700,9 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS LOAD") {
         client.println("OK V10"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS LOOP") {
+        client.println("OK V11"); client.stop(); incoming = ""; break;
+      }
       int t2 = incoming.indexOf('\t', tab + 1), t3 = incoming.indexOf('\t', t2 + 1);
       int t4 = incoming.indexOf('\t', t3 + 1), t5 = incoming.indexOf('\t', t4 + 1);
       int t6 = incoming.indexOf('\t', t5 + 1), t7 = incoming.indexOf('\t', t6 + 1);
@@ -671,7 +710,8 @@ void loop() {
       String next = incoming.substring(t2 + 1, t3), nextPhase = incoming.substring(t3 + 1, t4);
       String version = incoming.substring(tab + 1, t2);
       String secondsText = incoming.substring(t4 + 1, t5);
-      bool loadProtocol = version == "V10";
+      bool loopProtocol = version == "V11";
+      bool loadProtocol = version == "V10" || loopProtocol;
       bool localProtocol = version == "V9" || loadProtocol;
       bool sleepProtocol = version == "V8" || localProtocol;
       bool badgeProtocol = version == "V7" || sleepProtocol;
@@ -687,7 +727,11 @@ void loop() {
       int t15 = t14 < 0 ? -1 : incoming.indexOf('\t', t14 + 1);
       int t16 = t15 < 0 ? -1 : incoming.indexOf('\t', t15 + 1);
       int t17 = !loadProtocol || t16 < 0 ? -1 : incoming.indexOf('\t', t16 + 1);
-      const String loadText = loadProtocol && t17 > t16 ? incoming.substring(t17 + 1) : "";
+      const int t18 = !loopProtocol || t17 < 0 ? -1 : incoming.indexOf('\t', t17 + 1);
+      const String loopText = loopProtocol && t18 > t17 ? incoming.substring(t18 + 1) : "0";
+      const bool validLoop = !loopProtocol || (t18 > t17 && (loopText == "0" || loopText == "1"));
+      const String loadText = loadProtocol && t17 > t16 ?
+        (loopProtocol ? incoming.substring(t17 + 1, t18) : incoming.substring(t17 + 1)) : "";
       const bool validLoad = !loadProtocol ||
                              (loadText.length() == 1 && loadText[0] >= '0' && loadText[0] <= '7');
       String pulseFlag = countProtocol && t10 > t9 ? incoming.substring(t9 + 1, t10) : "";
@@ -734,7 +778,7 @@ void loop() {
       if (paired && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
           (version == "V2" || (version == "V3" && t6 > t5 && t7 > t6 && t8 < 0) ||
            (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) &&
-          allowed && validPhase && validCountdown && validLoad &&
+          allowed && validPhase && validCountdown && validLoad && validLoop &&
           digitsOnly(secondsText) && digitsOnly(fractionText) &&
           secondsText.toInt() <= 3599999 && fractionText.toInt() <= 1000) {
         if (version == "V3" && !setScheduledBrightness(incoming.substring(t6 + 1, t7), incoming.substring(t7 + 1))) {
@@ -790,11 +834,15 @@ void loop() {
         pendingAlerts = nextPending;
         parkedReplies = nextReplies;
         loadFlags = nextLoadFlags;
-        if (changed || viewChanged || usageMotionChanged || loadChanged || (badgeChanged && !parkedReplies) ||
-            localWasVisible != showLocalCompletion()) {
+        const bool localVisibilityChanged = localWasVisible != showLocalCompletion();
+        const bool loopChanged = statusLoop != (loopText == "1");
+        statusLoop = loopText == "1";
+        if (changed || viewChanged || loopChanged || localVisibilityChanged) statusLoopStarted = lastMessage;
+        if (changed || viewChanged || usageMotionChanged || loopChanged || loadChanged ||
+            (badgeChanged && !parkedReplies) || localVisibilityChanged) {
           drawPet();
         } else {
-          if (badgeChanged) drawReplyBadge();
+          if (badgeChanged) drawReplyBadge(display);
           drawFooter();
         }
         client.println(localProtocol && countdown.finished() ? "OK DONE" : "OK");
@@ -817,6 +865,7 @@ void loop() {
   }
   const uint32_t now = millis();
   if (countdown.advance(now)) {
+    statusLoopStarted = now;
     drawPet();
   } else if (countdown.installed() && !countdown.finished() && countdown.seconds(now) != drawnCountdownSecond) {
     drawFooter();
@@ -829,9 +878,15 @@ void loop() {
     if (nextFrame != usageFrame) {
       usageFrame = nextFrame;
       drawUsageFrame();
-      if (symbolView) drawReplyBadge();
-      drawLoadBadges();
+      if (symbolView) drawReplyBadge(display);
+      drawLoadBadges(display);
     }
+  }
+  if (statusLoop && drivenBrightness && drawnStatusFrame != UINT8_MAX && statusSprite.getBuffer()) {
+    const String shown = displayedState();
+    const StatusRole role = statusRole(shown);
+    const uint8_t frame = statusArtworkFrame(role, now);
+    if (frame != drawnStatusFrame) drawStatusLoop(shown, role, frame);
   }
   updateDisplayBrightness(millis());
   delay(10);

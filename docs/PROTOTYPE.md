@@ -10,7 +10,7 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 
 ## What works now
 
-- Diogenes V2 artwork with a white/cobalt animated default and four static status pot treatments; gentle animation is off by default.
+- Diogenes V2 artwork with two-pose character loops and three-pose motifs inside fixed symbol tiles.
 - A pet selector with local import and deletion; the selected pet appears in both windows and persists across restarts. See [pet instructions](PETS.md).
 - Optional exported Codex pet PNG artwork via `--pet-sheet`; `--default-buddy` restores the original robot. See [pet integration](PETS.md).
 - A 240-by-240 artwork preview for the ESP32-S3-LCD-1.3 prism.
@@ -159,7 +159,10 @@ connection. Desk Buddy also follows local Codex Desktop lifecycle records in
 the selected scope, including installations where Desktop does not run the
 registered command hooks. The Desktop reader selects local conversations by
 scope before opening their records and consumes new turn events while the
-companion runs. When it discovers a long thread log, it seeks back to the start
+companion runs. Once it is reading a Desktop chat's log, Working starts when
+the log records a turn starting. A prompt hook cannot replace the turn
+already in progress. Chats without a readable Desktop log still use hook
+starts. When the reader discovers a long thread log, it seeks back to the start
 of the watch so a burst of output cannot hide a completion in the initial
 tail. Replies from before the watch stay out of the queue. About every three
 seconds, Desk Buddy also checks the recent end of a local log for the exact
@@ -229,8 +232,13 @@ motifs. To preview red Working art, select **Working** while the usage test
 shows the warning. The desktop and floating views show the remaining usage
 alongside other status text, and updated prism firmware shows the red artwork
 with a low-usage label. Foreground alerts take priority over the usage states.
-**Gentle animation** plays closure and recovery once per transition. With
-that setting off, the display shows the final pose immediately.
+**Gentle animation** is on by default. Idle, Working (including running
+timers), Input needed, calendar and name alerts, and Finished have two-pose
+character loops. In Symbol view, the motif squashes and rebounds in three
+poses inside the fixed tile. Red Idle and Working use the same rhythm while
+usage is low. Prism firmware runs the loops locally alongside independent
+alert pulses. Closure and recovery play once per transition and hold their
+final poses. Reduced motion shows the resting or final pose immediately.
 
 ### Connection indicators
 

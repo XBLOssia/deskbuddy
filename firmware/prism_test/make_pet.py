@@ -9,7 +9,9 @@ sys.path.insert(0, str(repo / '.local' / 'image-tools'))
 sys.path.insert(0, str(repo))
 from PIL import Image, ImageChops, ImageDraw
 from deskbuddy.connection_icons import icon_strokes
-from deskbuddy.symbols import EXHAUSTED_ART, ROLES, TILE_SIZE, exhausted_frame_ms, recovery_frame_ms, sprite_path
+from deskbuddy.sprites import STATUS_LOOPS, SYMBOL_MOTION_FRAMES, SYMBOL_POSE_MS
+from deskbuddy.symbols import (EXHAUSTED_ART, ROLES, SYMBOL_LOOP_ROLES, TILE_SIZE,
+                               exhausted_frame_ms, motion_path, recovery_frame_ms, sprite_path)
 from draw_low_usage import recolor_portrait
 
 chunks = ['#pragma once\n#include <stdint.h>\n']
@@ -85,6 +87,36 @@ for role in ROLES:
         size = encode_frame(f'symbol_{role}', source, symbol=True)
     print(f'symbol_{role}: {size} bytes')
 
+chunks.append('struct ArtworkFrame { const uint8_t *data; size_t size; };\n')
+chunks.append('enum StatusRole : uint8_t {' + ', '.join(f'{role.upper()}_ART' for role in STATUS_LOOPS) + '};\n')
+chunks.append('struct StatusLoop { uint16_t rest, alternate; int8_t x, y; };\n')
+chunks.append('constexpr StatusLoop status_loops[] = {' + ', '.join(
+    '{' + ', '.join(map(str, motion)) + '}' for motion in STATUS_LOOPS.values()) + '};\n')
+for name, images in (
+    ('status_portraits', [f'pet_{"default" if role == "idle" else role}' for role in STATUS_LOOPS]),
+    ('status_symbols', [f'symbol_{role}' for role in STATUS_LOOPS]),
+    ('low_symbols', ['symbol_low_idle', 'symbol_low_working']),
+):
+    chunks.append(f'const ArtworkFrame {name}[] = {{' + ', '.join(
+        f'{{{image}, sizeof({image})}}' for image in images) + '};\n')
+
+chunks.append(f'constexpr uint8_t SYMBOL_MOTION_FRAMES = {SYMBOL_MOTION_FRAMES};\n')
+chunks.append(f'constexpr uint16_t SYMBOL_POSE_MS = {SYMBOL_POSE_MS};\n')
+chunks.append(f'constexpr uint8_t LOW_SYMBOL_MOTION = {SYMBOL_LOOP_ROLES.index("low_idle")};\n')
+poses = []
+with Image.open(motion_path()) as sheet:
+    if sheet.size != (TILE_SIZE * SYMBOL_MOTION_FRAMES, TILE_SIZE * len(SYMBOL_LOOP_ROLES)):
+        raise ValueError('Unexpected symbol motion sheet dimensions')
+    for row, role in enumerate(SYMBOL_LOOP_ROLES):
+        images = []
+        for column in range(SYMBOL_MOTION_FRAMES):
+            name = f'symbol_{role}_pose_{column + 1}'
+            tile = sheet.crop((column * TILE_SIZE, row * TILE_SIZE, (column + 1) * TILE_SIZE, (row + 1) * TILE_SIZE))
+            encode_frame(name, tile, symbol=True, indexed=True)
+            images.append(f'{{{name}, sizeof({name})}}')
+        poses.append('{' + ', '.join(images) + '}')
+chunks.append('const ArtworkFrame symbol_poses[][SYMBOL_MOTION_FRAMES] = {' + ', '.join(poses) + '};\n')
+
 for icon in ('network', 'service'):
     tile = Image.new('RGB', (208, 208), '#000000')
     draw = ImageDraw.Draw(tile)
@@ -105,7 +137,6 @@ chunks.append(f'constexpr uint8_t USAGE_FRAME_COUNT = {frame_count};\n')
 for name, timings in (('USAGE_FRAME_ENDS', frame_ms), ('RECOVERY_FRAME_ENDS', recovery_frame_ms(frame_ms))):
     frame_ends = ', '.join(map(str, accumulate(timings)))
     chunks.append(f'constexpr uint16_t {name}[] = {{{frame_ends}}};\n')
-chunks.append('struct UsageFrame { const uint8_t *data; size_t size; };\n')
 chunks.append('struct UsageLayer { const uint8_t *data; size_t size; uint8_t x, y; };\n')
 # The three pot treatments use the same transparent character and sign motion.
 plates, layers, symbols = [], [], []
@@ -152,7 +183,7 @@ with Image.open(pet / 'usage_motion.png') as motion:
         name = encoded[pixels]
         layers.append(f'{{{name}, sizeof({name}), {bounds[0]}, {bounds[1]}}}')
     print(f'Shared portrait motion: {total} bytes')
-chunks.append('const UsageFrame usage_pots[] = {' + ', '.join(plates) + '};\n')
+chunks.append('const ArtworkFrame usage_pots[] = {' + ', '.join(plates) + '};\n')
 chunks.append('const UsageLayer usage_layers[] = {' + ', '.join(layers) + '};\n')
-chunks.append('const UsageFrame usage_symbols[][USAGE_FRAME_COUNT] = {' + ', '.join(symbols) + '};\n')
+chunks.append('const ArtworkFrame usage_symbols[][USAGE_FRAME_COUNT] = {' + ', '.join(symbols) + '};\n')
 (Path(__file__).resolve().parent / 'pet.h').write_text(''.join(chunks), encoding='utf-8')

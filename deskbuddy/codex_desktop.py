@@ -233,6 +233,9 @@ class DesktopActivity:
     def includes_thread(self, session):
         return session in self.files.values()
 
+    def tracks_lifecycle(self, session):
+        return any(owner == session and path in self.cursors for path, owner in self.files.items())
+
     def discover(self):
         if self.database is None or not self.database.is_file():
             self.database = _state_database(self.home)

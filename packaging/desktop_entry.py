@@ -8,7 +8,7 @@ def verify_bundle():
     from zoneinfo import ZoneInfo, available_timezones
     from deskbuddy.brightness_schedule import schedule_location
     from deskbuddy.paths import asset_root
-    from deskbuddy.symbols import ROLES, sprite_path
+    from deskbuddy.symbols import ROLES, motion_path, sprite_path
     from firmware.prism_test.setup_prism import open_prism_setup
     assert serial.Serial and Observer and open_prism_setup
     assert ZoneInfo('America/Chicago')
@@ -17,6 +17,7 @@ def verify_bundle():
     assert schedule_location('Minneapolis').zone == 'America/Chicago'
     assert (asset_root() / 'assets/pets/diogenes/appearance.json').is_file()
     assert all(sprite_path(role).is_file() for role in ROLES)
+    assert motion_path().is_file()
 
 def verify_ui():
     import tempfile

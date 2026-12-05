@@ -162,6 +162,10 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
             event = approval or activity_event(data)
             if event is None or (server.thread_id and event[1] != server.thread_id):
                 return
+            if event[0] == "UserPromptSubmit" and server.tracks_desktop_lifecycle(event[1]):
+                # A prompt hook can carry a different ID from the active turn.
+                # For a readable Desktop log, task_started establishes the turn.
+                return
             if not approval and server.is_background_session and server.is_background_session(event[1]):
                 if event[0] == "UserPromptSubmit":
                     return
@@ -174,13 +178,15 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
 
 
 class ActivityReceiver:
-    def __init__(self, endpoint, scope, *, is_background_session=None, includes_approval_thread=None):
+    def __init__(self, endpoint, scope, *, is_background_session=None, includes_approval_thread=None,
+                 tracks_desktop_lifecycle=None):
         self.endpoint = endpoint
         self.server = socketserver.TCPServer(("127.0.0.1", 0), _ActivityRequest)
         self.server.token = secrets.token_hex(32)
         self.server.thread_id = scope.thread_id if scope.mode == "thread" else ""
         self.server.is_background_session = is_background_session if scope.mode != "thread" else None
         self.server.includes_approval_thread = includes_approval_thread or (lambda _session: False)
+        self.server.tracks_desktop_lifecycle = tracks_desktop_lifecycle or (lambda _session: False)
         self.server.events = Queue(maxsize=256)
         try:
             project = resolved_path(scope.project) if scope.mode == "project" else None

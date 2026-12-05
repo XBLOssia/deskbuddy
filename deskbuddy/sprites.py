@@ -17,6 +17,24 @@ ROW_FRAMES = (6, 8, 8, 4, 5, 8, 6, 6, 6, 8, 8)
 ROLE_ROWS = {"idle": 0, "working": 7, "attention": 6, "name": 6, "done": 8, "exhausted": 0,
              "low_idle": 0, "low_working": 7, "exhausted_idle": 0, "exhausted_working": 7}
 STRIP_ROLES = {"exhausted", "exhausted_idle", "exhausted_working", "low_idle", "low_working"}
+# Rest/alternate hold times (ms) and the alternate pose on a 240 px canvas.
+STATUS_LOOPS = {
+    "idle": (1800, 500, 0, -4),
+    "working": (650, 450, 4, -5),
+    "attention": (1150, 450, 0, -5),
+    "name": (950, 450, 0, -6),
+    "done": (1450, 600, 0, -4),
+}
+SYMBOL_POSE_MS = 320
+SYMBOL_MOTION_FRAMES = 2
+
+
+def status_frame(role, elapsed, *, symbol=False):
+    rest, alternate, _, _ = STATUS_LOOPS[role]
+    if symbol:
+        phase = int(elapsed * 1000) % (rest + SYMBOL_MOTION_FRAMES * SYMBOL_POSE_MS)
+        return 0 if phase < rest else 1 + (phase - rest) // SYMBOL_POSE_MS
+    return int(int(elapsed * 1000) % (rest + alternate) >= rest)
 
 
 def closing_frame(elapsed, count, frame_ms=()):

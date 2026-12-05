@@ -34,7 +34,7 @@ from .schedule_settings import make_schedule, read_schedule, write_schedule
 from .prism import PrismLink, countdown_snapshot, display_snapshot, load_pairing
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
-from .sprites import PetAppearance, PetSpriteSheet, closing_frame
+from .sprites import STATUS_LOOPS, PetAppearance, PetSpriteSheet, closing_frame, status_frame
 from .symbols import draw_symbol, exhausted_frame_ms, recovery_frame_ms
 from .system_load import CORE_BUSY, CPU_BUSY, GPU_BUSY, LoadMonitor
 from .startup import set_startup_enabled, startup_enabled
@@ -130,9 +130,8 @@ class Buddy(tk.Canvas):
                          highlightthickness=1, highlightbackground=EDGE, takefocus=False)
         self.pet = pet
         self.symbol_view = False
-        self.last_mood = None
+        self.animation_key = None
         self.animation_start = 0
-        self.animated_usage = False
         self.usage_in_motion = False
 
     def draw_reply_badge(self, count):
@@ -162,22 +161,23 @@ class Buddy(tk.Canvas):
         self.delete("all")
         usage_scene = mood in ("exhausted", "recovery")
         recovering = mood == "recovery"
-        animated_usage = animate and usage_scene
-        if self.last_mood != mood or (animated_usage and not self.animated_usage):
-            self.animation_start = time.monotonic()
-            self.last_mood = mood
-        self.animated_usage = animated_usage
         self.usage_in_motion = False
+        look = f"low_{mood}" if low_usage and mood in ("idle", "working") else mood
+        animation_key = (look, animate, self.symbol_view, self.pet)
+        now = time.monotonic()
+        if self.animation_key != animation_key:
+            self.animation_start = now
+            self.animation_key = animation_key
         if connection:
             draw_connection_icon(self, connection.icon, px(240))
             return
-        elapsed = time.monotonic() - self.animation_start
+        elapsed = now - self.animation_start
         tick = int(elapsed * 6)
-        look = f"low_{mood}" if low_usage and mood in ("idle", "working") else mood
+        loop_frame = status_frame(mood, elapsed, symbol=self.symbol_view) if animate and mood in STATUS_LOOPS else 0
         if usage_scene:
             look = "exhausted" if recovering else ("exhausted_working" if closed_working else "exhausted_idle")
         if self.symbol_view:
-            frame = 0
+            frame = loop_frame
             if usage_scene:
                 frame_ms = exhausted_frame_ms()
                 if recovering:
@@ -188,6 +188,7 @@ class Buddy(tk.Canvas):
                     frame = len(frame_ms) - frame
             draw_symbol(self, look, size=px(240), frame=frame)
             return
+        dx, dy = STATUS_LOOPS[mood][2:] if loop_frame else (0, 0)
         sign_step = closing_frame(elapsed, 6) if animate else 5
         if self.pet is not None:
             if usage_scene and isinstance(self.pet, PetAppearance) and look not in self.pet.skins:
@@ -195,6 +196,8 @@ class Buddy(tk.Canvas):
             custom_skin = isinstance(self.pet, PetAppearance) and look in self.pet.skins
             needs_sign = mood == "exhausted" and not custom_skin
             frames = self.pet.frames(look if custom_skin else ("idle" if usage_scene else mood), px(216))
+            bundled = isinstance(self.pet, PetAppearance) and self.pet.base.path == (
+                asset_root() / "assets" / "pets" / "diogenes" / "spritesheet.png")
             if usage_scene and custom_skin:
                 frame_ms = self.pet.exhausted_frame_ms
                 if recovering:
@@ -206,9 +209,13 @@ class Buddy(tk.Canvas):
             elif needs_sign:
                 frame = 0
                 self.usage_in_motion = animate and sign_step < 5
+            elif bundled:
+                # The idle sheet already has a second expression. The painted
+                # roles retain their approved pot and lean into the next pose.
+                frame = loop_frame if mood == "idle" and len(frames) > 1 else 0
             else:
                 frame = tick % len(frames) if animate else 0
-            self.create_image(px(120), px(120), image=frames[frame])
+            self.create_image(px(120 + dx if bundled else 120), px(120 + dy if bundled else 120), image=frames[frame])
             # Status decoration belongs to this app, not to the pet's skin/face.
             tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
                     "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
@@ -216,7 +223,7 @@ class Buddy(tk.Canvas):
             if needs_sign:
                 self.draw_closed_sign(sign_step)
             return
-        offset = math.sin(time.monotonic() * 1.8) * 3 if animate and mood != "exhausted" else 0
+        offset = dy
         tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
                 "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
         self.create_oval(36, 33, 204, 201, outline="#264249", width=1)
@@ -668,6 +675,7 @@ class App:
                 self.activity_endpoint, self.activity_scope,
                 is_background_session=watcher.is_background_thread if watcher else None,
                 includes_approval_thread=watcher.includes_thread if watcher else None,
+                tracks_desktop_lifecycle=watcher.tracks_lifecycle if watcher else None,
             )
         except (OSError, ValueError):
             self.activity_error = "Could not start the local receiver."
@@ -1534,6 +1542,8 @@ class App:
                 lines.append("Codex usage labels require newer prism firmware.")
             if low_usage and self.prism.low_usage_supported is False:
                 lines.append("Red usage artwork requires newer prism firmware.")
+            if not self.model.reduced_motion and self.prism.status_loop_supported is False:
+                lines.append("Prism status loops require newer firmware.")
             if issue and self.prism.connection_supported is False:
                 lines.append("Connection artwork requires newer prism firmware.")
             if load_flags and self.prism.load_supported is False:

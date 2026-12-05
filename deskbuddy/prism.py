@@ -115,6 +115,7 @@ class PrismLink:
         self.display_mode = None
         self.alert_pulses = False
         self.usage_animation = False
+        self.status_loop_supported = None
         self.idle_sleep_minutes = 0
         self.idle_sleep_supported = None
         self.name_label_supported = None
@@ -253,11 +254,20 @@ class PrismLink:
                     schedule = self.schedule
                     display_mode = self.display_mode
                     pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
-                    animate_usage = self.usage_animation and state in USAGE_MOTION_STATES
+                    motion_enabled = self.usage_animation
+                    animate_usage = motion_enabled and state in USAGE_MOTION_STATES
                     idle_minutes = self.idle_sleep_minutes
                     countdown, armed = self.countdown, self.armed_countdown
                     load_flags = self.load_flags
                     timer_pulses = self.alert_pulses
+                if motion_enabled and self.status_loop_supported is None:
+                    cap = self.exchange(f"{self.key}\tCAPS LOOP\n") if supports_count else b"ERR"
+                    if cap not in (b"OK V11", b"ERR"):
+                        raise OSError("unexpected prism animation capability response")
+                    self.status_loop_supported = cap == b"OK V11"
+                    if self.status_loop_supported:
+                        self.load_supported = self.countdown_supported = self.idle_sleep_supported = True
+                        supports_badge = supports_sleep = True
                 if load_flags and self.load_supported is None:
                     cap = self.exchange(f"{self.key}\tCAPS LOAD\n") if supports_count else b"ERR"
                     if cap not in (b"OK V10", b"ERR"):
@@ -367,7 +377,7 @@ class PrismLink:
                 if supports_count or pulses or display_mode is not None:
                     level, slot = schedule if schedule is not None else ('N', 'none')
                     mode = display_mode or 'keep'
-                    version = ('V10' if self.load_supported else 'V9' if self.countdown_supported
+                    version = ('V11' if self.status_loop_supported else 'V10' if self.load_supported else 'V9' if self.countdown_supported
                                else 'V8' if supports_sleep else 'V7' if supports_badge
                                else 'V6' if supports_count else 'V5' if pulses else 'V4')
                     fields = f"{level}\t{slot}\t{mode}"
@@ -387,6 +397,8 @@ class PrismLink:
                             fields += "\t-\t0\t0\t0"
                     if self.load_supported:
                         fields += f"\t{load_flags}"
+                    if self.status_loop_supported:
+                        fields += f"\t{int(motion_enabled)}"
                 elif schedule is None:
                     version, fields = 'V2', ''
                 else:
@@ -412,6 +424,7 @@ class PrismLink:
                 self.idle_sleep_supported = None
                 self.countdown_supported = None
                 self.load_supported = None
+                self.status_loop_supported = None
                 self.name_label_supported = None
                 self.input_label_supported = None
                 self.calendar_label_supported = None

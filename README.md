@@ -62,7 +62,7 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - **F11** maximizes or restores the main and floating windows. Use **View** (**Alt+V**) to jump to a section, **Page Up/Down** to scroll, and **Tab / Shift+Tab** to bring each control into view.
 - Diogenes V2, with an animated white/cobalt default and four static status pot designs.
 - A local pet changer: select the included pets, import sprite sheets or appearance manifests, and delete imported copies.
-- Reduced motion by default; gentle animation is opt-in.
+- Gentle animation is on by default. Turn it off for a steady display.
 - Local timer/settings persistence in `.local/state.json`.
 
 Try **10 sec test**, then **Approval**, then **Test name alert**. Acknowledging

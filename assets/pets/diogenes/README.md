@@ -6,11 +6,13 @@ character, with a white pot, cobalt Greek key and a less yellow complexion.
 
 ![Diogenes status treatments](skins/status-contact-sheet.png)
 
-The default uses an animated V2 sheet. The four desktop status treatments are
-static cells: blue/ivory keys for working, amber/indigo diamonds for input needed,
-green laurel for ready/finished, and violet chevrons/spirals for a name alert.
-The resting face is preserved across the status treatments. Text and badges
-identify the status as well as the pot design.
+The desktop uses the V2 sheet for Idle and painted cells for other states:
+blue/ivory keys for Working, amber/indigo diamonds for Input needed, green
+laurel for Finished, and violet chevrons and a key for Name alert. With Gentle
+animation enabled, the character alternates two poses and the symbol motif
+wobbles through three poses inside a fixed tile. The resting face is preserved
+across the painted treatments. Text and
+badges identify the status alongside the pot design.
 
 The out-of-usage animation uses a rounder pot opening as a shared layer.
 Diogenes ducks inside the red Idle or Working pot and hangs a **Be back later**
@@ -35,7 +37,8 @@ record ID or private Library URL. The app does not update or synchronize a remot
 Original exports, production intermediates, Library archives and private pet
 records remain outside the published Git files. The full animated pet and
 the per-status artwork are separate assets. The prism includes the
-out-of-usage animation alongside the status stills.
+out-of-usage animation and renders the status loops from the same
+painted treatments.
 
 See [pet loading and role mapping](../../../docs/PETS.md) and the separate
 [artwork license](LICENSE-ART.md).

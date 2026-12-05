@@ -99,7 +99,7 @@ class Model:
         self.connection_issue = None
         self.usage_closed_working = False
         self.usage_recovering = False
-        self.reduced_motion = True
+        self.reduced_motion = False
         self.prism_pulses = False
         self.prism_idle_sleep = False
         self.prism_idle_minutes = DEFAULT_IDLE_SLEEP_MINUTES
@@ -405,7 +405,7 @@ class Model:
                 raise ValueError("Invalid saved alert")
             if t["finished"] and not any(x.key == "timer:finished" for x in model.alerts):
                 model.notify("timer:finished", "timer", "Time is up", f"{t['label']} · timer finished")
-        motion = data.get("reduced_motion", True)
+        motion = data.get("reduced_motion", model.reduced_motion)
         if type(motion) is not bool:
             raise ValueError("Invalid motion preference")
         model.reduced_motion = motion

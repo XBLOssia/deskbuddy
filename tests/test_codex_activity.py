@@ -156,6 +156,61 @@ class CodexActivityTest(unittest.TestCase):
                 unread.remove("short")
                 self.assertEqual(sync(), ("IDLE", (0, 0)))
 
+    def test_pending_prompt_hooks_cannot_replace_a_turn_recorded_by_desktop(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path = root / "watched.jsonl"
+            scope = ActivityScope("project", str(root))
+            since = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+            watcher = DesktopActivity(scope, codex_home=root, since=since)
+            watcher.files = {path: "watched"}
+            clock = [0.0]
+            model = Model(clock=lambda: clock[0])
+            receiver = ActivityReceiver(root / "endpoint.json", scope,
+                                        tracks_desktop_lifecycle=watcher.tracks_lifecycle)
+
+            def append(kind, turn, second, **fields):
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({
+                        "timestamp": f"2026-01-01T12:00:{second:02d}Z", "type": "event_msg",
+                        "payload": {"type": kind, "turn_id": turn, **fields},
+                    }) + "\n")
+                for event in watcher.read(path, "watched"):
+                    self.assertTrue(receiver.submit(event))
+
+            def hook(kind, session, turn):
+                payload = {"hook_event_name": kind, "session_id": session, "turn_id": turn,
+                           "token": receiver.server.token}
+                request = _ActivityRequest.__new__(_ActivityRequest)
+                request.server = receiver.server
+                request.connection = MagicMock()
+                request.connection.recv.return_value = (json.dumps(payload) + "\n").encode("utf-8")
+                request.handle()
+
+            def apply():
+                for event in receiver.drain():
+                    model.codex_event(*event)
+
+            try:
+                append("task_started", "active", 1)
+                for turn in ("pending-1", "pending-2", "pending-3"):
+                    hook("UserPromptSubmit", "watched", turn)
+                apply()
+                self.assertEqual(model.codex_working_turns(), {"watched": "active"})
+                hook("Stop", "watched", "active")
+                append("task_complete", "active", 2, last_agent_message="fixture reply")
+                apply()
+                clock[0] = 16
+                snapshot = display_snapshot(model, False)
+                self.assertEqual((snapshot[0], snapshot[-2:]), ("IDLE", (1, 1)))
+
+                append("task_started", "pending-1", 3)
+                hook("UserPromptSubmit", "hook-only", "next")
+                apply()
+                self.assertEqual(model.codex_working_turns(), {"watched": "pending-1", "hook-only": "next"})
+            finally:
+                receiver.close()
+
     def test_working_turn_reconciles_from_tail_while_sequential_reader_is_behind(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
@@ -556,7 +611,8 @@ class CodexActivityTest(unittest.TestCase):
                 ])
             events = Queue()
             server = SimpleNamespace(token="fixture", thread_id="", events=events,
-                                     is_background_session=watch.is_background_thread)
+                                     is_background_session=watch.is_background_thread,
+                                     tracks_desktop_lifecycle=watch.tracks_lifecycle)
 
             def hook(session, event):
                 request = _ActivityRequest.__new__(_ActivityRequest)

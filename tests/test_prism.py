@@ -227,6 +227,8 @@ class PrismTest(unittest.TestCase):
                     return b"OK V6"
                 if message.endswith("\tCAPS USAGE\n"):
                     return caps
+                if message.endswith("\tCAPS LOOP\n"):
+                    return b"ERR"
                 return b"OK"
 
             with self.subTest(caps=caps), patch.object(PrismLink, "exchange", exchange):
@@ -236,8 +238,10 @@ class PrismTest(unittest.TestCase):
                     messages.get(timeout=2)
                     model = Model()
                     model.codex_usage = UsageReading("exhausted", simulated=True)
-                    link.set_usage_animation(True)
+                    with link.lock:
+                        link.usage_animation = True
                     link.set_snapshot(display_snapshot(model, False))
+                    self.assertTrue(messages.get(timeout=2).endswith("\tCAPS LOOP\n"))
                     message = messages.get(timeout=2)
                     if "\tV6\tIDLE\t" in message:
                         message = messages.get(timeout=2)
@@ -289,6 +293,8 @@ class PrismTest(unittest.TestCase):
                     return b"OK V6"
                 if message.endswith("\tCAPS RECOVERY\n"):
                     return capability
+                if message.endswith("\tCAPS LOOP\n"):
+                    return b"ERR"
                 return b"OK"
 
             with self.subTest(capability=capability), patch.object(PrismLink, "exchange", exchange):
@@ -299,6 +305,7 @@ class PrismTest(unittest.TestCase):
                     with link.lock:
                         link.usage_animation = True
                     link.set_snapshot(("RECOVERY TEST", "N", 0, 0, 0, 0))
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS LOOP\n"))
                     self.assertTrue(sent.get(timeout=2).endswith("\tCAPS RECOVERY\n"))
                     message = sent.get(timeout=2)
                     self.assertIn(f"\tV6\t{state}\t", message)
@@ -306,6 +313,41 @@ class PrismTest(unittest.TestCase):
                 finally:
                     link.close()
                     link.thread.join(timeout=2)
+
+    def test_status_loop_has_its_own_bit_and_can_be_disabled(self):
+        sent = queue.Queue()
+
+        def exchange(link, message):
+            sent.put(message)
+            if message.endswith("\tCAPS\n"):
+                return b"OK V6"
+            if message.endswith("\tCAPS LOOP\n"):
+                return b"OK V11"
+            return b"OK"
+
+        with patch.object(PrismLink, "exchange", exchange):
+            link = PrismLink("192.0.2.10", "a" * 32)
+            try:
+                self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                link.set_usage_animation(True)
+                self.assertTrue(sent.get(timeout=2).endswith("\tCAPS LOOP\n"))
+                motion = sent.get(timeout=2).strip().split("\t")
+                self.assertEqual(motion[1], "V11")
+                self.assertEqual((motion[9], motion[-1]), ("0", "1"))
+                with link.lock:
+                    link.alert_pulses = True
+                link.set_snapshot(("NAME TEST", "N", 0, 0, 3, 2), load_flags=6)
+                motion = sent.get(timeout=2).strip().split("\t")
+                self.assertEqual(motion[9:12], ["1", "3", "2"])
+                self.assertEqual(motion[-2:], ["6", "1"])
+                link.set_usage_animation(False)
+                still = sent.get(timeout=2).strip().split("\t")
+                self.assertEqual(still[:-1], motion[:-1])
+                self.assertEqual(still[-1], "0")
+            finally:
+                link.close()
+                link.thread.join(timeout=2)
 
     def test_timer_snapshot_survives_overlapping_attention(self):
         now = [100.0]

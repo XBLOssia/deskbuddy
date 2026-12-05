@@ -18,6 +18,7 @@ $assetFiles = @(
     'symbols/idle.png', 'symbols/working.png', 'symbols/attention.png',
     'symbols/done.png', 'symbols/name.png', 'symbols/exhausted.png',
     'symbols/low_idle.png', 'symbols/low_working.png',
+    'symbols/status-motion.png',
     'symbols/exhausted_idle.png', 'symbols/exhausted_working.png'
 )
 $buildBase = Join-Path $project '.local/packaging'
