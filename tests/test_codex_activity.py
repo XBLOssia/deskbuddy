@@ -106,6 +106,123 @@ class CodexActivityTest(unittest.TestCase):
                 output.write("\n")
             self.assertEqual(list(watcher.poll()), [("Interrupt", "watched", "next")])
 
+    def test_project_backfills_both_completions_and_clears_only_the_read_thread(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sessions = root / "sessions"
+            sessions.mkdir()
+            start = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+            project = root / "project"
+            project.mkdir()
+            watcher = DesktopActivity(ActivityScope("project", str(project)), codex_home=root, since=start)
+            clock = [0.0]
+            model = Model(clock=lambda: clock[0])
+            unread = {"long", "short"}
+
+            def append(path, seconds, kind, turn, **fields):
+                timestamp = f"2026-01-01T12:00:{seconds:02d}Z" if seconds >= 0 else "2026-01-01T11:59:59Z"
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps({"timestamp": timestamp, "type": "event_msg",
+                                             "payload": {"type": kind, "turn_id": turn, **fields}}) + "\n")
+
+            with closing(sqlite3.connect(root / "state_5.sqlite")) as db, db:
+                db.execute("CREATE TABLE threads (id, cwd, rollout_path, originator, source, archived, updated_at)")
+                for session in ("long", "short"):
+                    path = sessions / f"{session}.jsonl"
+                    db.execute("INSERT INTO threads VALUES (?, ?, ?, 'Codex Desktop', 'vscode', 0, ?)",
+                               (session, str(project), str(path), int(start.timestamp())))
+                    model.codex_event("UserPromptSubmit", session, "current")
+                    append(path, -1, "task_complete", "prior", last_agent_message="old fixture")
+                    append(path, 1, "task_started", "current")
+                    append(path, 2, "task_complete", "current", last_agent_message="new fixture")
+                    if session == "long":
+                        for seconds in range(3, 15):
+                            append(path, seconds, "output_fixture", "current", text="x" * 200_000)
+
+            def sync():
+                for event in watcher.poll():
+                    model.codex_event(*event)
+                clock[0] = 16
+                snap = display_snapshot(model, False)
+                return snap[0], snap[-2:]
+
+            with patch.object(watcher, "desktop_unread_snapshot", return_value=("profile", {
+                    ("owner", "local:host"): unread, ("other", "local:host"): set()})):
+                self.assertEqual(sync(), ("IDLE", (2, 2)))
+                self.assertEqual(sync(), ("IDLE", (2, 2)))
+                unread.remove("long")
+                self.assertEqual(sync(), ("IDLE", (1, 1)))
+                self.assertEqual([alert.key for alert in model.queue()], ["codex:short:current"])
+                unread.remove("short")
+                self.assertEqual(sync(), ("IDLE", (0, 0)))
+
+    def test_working_turn_reconciles_from_tail_while_sequential_reader_is_behind(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            since = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
+            watcher = DesktopActivity(ActivityScope("project", str(root)), codex_home=root, since=since)
+            path = root / "watched.jsonl"
+            watcher.files = {path: "watched"}
+            watcher.next_discovery = float("inf")
+            model = Model(clock=lambda: 0)
+            model.codex_event("UserPromptSubmit", "watched", "active")
+
+            def record(kind, turn, second):
+                return json.dumps({"timestamp": f"2026-01-01T12:00:{second:02d}Z", "type": "event_msg",
+                                   "payload": {"type": kind, "turn_id": turn, "last_agent_message": "fixture"}})
+
+            path.write_text("\n".join((record("task_started", "older", 1),
+                                       record("task_complete", "older", 2),
+                                       record("task_started", "active", 3), "")), encoding="utf-8")
+            with patch.object(watcher, "read", return_value=()):
+                watcher.working_turns = model.codex_working_turns()
+                self.assertEqual(list(watcher.poll()), [])  # The older finish must not clear this turn.
+                with path.open("a", encoding="utf-8") as stream:
+                    stream.write(record("task_complete", "active", 4) + "\n")
+                watcher.next_reconcile = 0
+                recovered = list(watcher.poll())
+                self.assertEqual(recovered, [("Stop", "watched", "active")])
+                for event in recovered:
+                    model.codex_event(*event)
+            self.assertEqual(model.counts(), (0, 0, 1))
+
+            with path.open("a", encoding="utf-8") as stream:
+                stream.write(record("task_started", "later", 5) + "\n")
+            watcher.working_turns = model.codex_working_turns()
+            caught_up = list(watcher.poll())
+            self.assertNotIn(("UserPromptSubmit", "watched", "older"), caught_up)
+            for event in caught_up:
+                model.codex_event(*event)
+            self.assertEqual(model.codex_working_turns(), {"watched": "later"})
+            self.assertEqual(model.counts(), (1, 0, 2))
+
+    def test_periodic_reconciliation_drops_only_confirmed_background_workers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            database = root / "state_5.sqlite"
+            watcher = DesktopActivity(ActivityScope("project", str(root)), codex_home=root)
+            watcher.database = database
+            watcher.next_discovery = float("inf")
+            model = Model()
+            model.codex_event("UserPromptSubmit", "late-worker", "first")
+            model.codex_event("UserPromptSubmit", "regular", "other")
+            watcher.working_turns = model.codex_working_turns()
+            with closing(sqlite3.connect(database)) as db:
+                db.execute("CREATE TABLE threads (id, source)")
+                db.commit()
+                with patch("deskbuddy.codex_desktop.time.monotonic", return_value=100) as clock:
+                    self.assertEqual(list(watcher.poll()), [])
+                    db.execute("INSERT INTO threads VALUES ('late-worker', ?)", ('{"subagent":"fixture"}',))
+                    db.commit()
+                    clock.return_value = 102
+                    self.assertEqual(list(watcher.poll()), [])
+                    clock.return_value = 103
+                    (ended,) = watcher.poll()
+                    self.assertEqual(ended, ("SessionEnd", "late-worker", None))
+                    model.codex_event(*ended)
+            self.assertEqual(model.codex_working_turns(), {"regular": "other"})
+            self.assertEqual(model.counts(), (1, 0, 0))
+
     def test_scope_round_trip_and_project_matching(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()

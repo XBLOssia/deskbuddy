@@ -240,6 +240,10 @@ class Model:
         self.closed_codex_sessions.clear()
         self.seen_codex_turns.clear()
 
+    def codex_working_turns(self):
+        return {key.removeprefix("codex:"): session.turn for key, session in self.sessions.items()
+                if key.startswith("codex:") and not session.simulated and session.status == "working"}
+
     def counts(self):
         values = list(self.sessions.values())
         return (

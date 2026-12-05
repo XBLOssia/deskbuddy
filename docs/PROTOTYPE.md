@@ -159,8 +159,16 @@ connection. Desk Buddy also follows local Codex Desktop lifecycle records in
 the selected scope, including installations where Desktop does not run the
 registered command hooks. The Desktop reader selects local conversations by
 scope before opening their records and consumes new turn events while the
-companion runs. It does not replay old replies. This uses the current Desktop
-record format and may need an update if Codex changes it.
+companion runs. When it discovers a long thread log, it seeks back to the start
+of the watch so a burst of output cannot hide a completion in the initial
+tail. Replies from before the watch stay out of the queue. About every three
+seconds, Desk Buddy also checks the recent end of a local log for the exact
+turn still marked Working. A confirmed completion or interruption can settle
+the display while the normal reader catches up. Project and profile watches
+also clear a hook-only Working state once the local database identifies it as
+an internal worker. An otherwise unknown turn stays active until there is
+evidence about it. This uses the current Desktop record format and may need
+an update if Codex changes it.
 
 One-thread watching works with the Desktop reader. Existing Desk Buddy command
 hooks can also forward events for the selected thread ID.

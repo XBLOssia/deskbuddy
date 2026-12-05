@@ -1756,6 +1756,8 @@ class App:
             for event in self.activity_receiver.drain():
                 self.activity_seen = True
                 self.model.codex_event(*event)
+        if self.desktop_activity:
+            self.desktop_activity.working_turns = self.model.codex_working_turns()
         if self.name_listener and self.name_listener.take_hit():
             self.model.heard_name()
         if self.calendar_sync is not None:

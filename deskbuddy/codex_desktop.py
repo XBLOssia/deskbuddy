@@ -19,7 +19,10 @@ DESKTOP_ORIGINS = ("Codex Desktop", "codex_work_desktop")
 LOCAL_THREADS = "source = 'vscode' AND originator IN (?, ?) AND archived = 0"
 MAX_LINE = 2_000_000
 INITIAL_TAIL = 1_000_000
+RECONCILE_INTERVAL = 3.0
+RECONCILE_TAIL = 32_000_000
 RECORD_TYPES = (b'"task_started"', b'"task_complete"', b'"turn_aborted"')
+RECORD_TIMESTAMP = re.compile(rb'^\s*\{\s*"timestamp"\s*:\s*"([^"]+)"')
 DESKTOP_UNREAD_KEY = "electron-thread-read-state-v1"
 DESKTOP_OWNER_KEY = "electron-renderer-content-owner"
 LEGACY_READ_SETTLE_SECONDS = 3.0
@@ -110,7 +113,7 @@ def desktop_event(raw, session, since):
         else:
             return None
         return event, session, turn
-    except (AttributeError, KeyError, TypeError, ValueError):
+    except (AttributeError, KeyError, RecursionError, TypeError, ValueError):
         return None
 
 
@@ -118,6 +121,58 @@ def desktop_event(raw, session, since):
 class _Cursor:
     offset: int
     discard: bool = False
+
+
+def _initial_cursor(stream, size, since):
+    # A long running turn can generate more than one tail window before its
+    # file is discovered. Use timestamps to find the start of this watch.
+    window = INITIAL_TAIL
+    while window < size:
+        offset = size - window
+        stream.seek(offset - 1)
+        discard = stream.read(1) != b"\n"
+        aligned = not discard or stream.readline(MAX_LINE + 1).endswith(b"\n")
+        if aligned and (match := RECORD_TIMESTAMP.match(stream.readline(256))):
+            try:
+                if datetime.fromisoformat(match[1].decode("ascii").replace("Z", "+00:00")) < since:
+                    return _Cursor(offset, discard)
+            except (TypeError, ValueError):
+                pass
+        window *= 2
+    return _Cursor(0)
+
+
+def _worker_source(source):
+    if isinstance(source, str) and source.startswith("{"):
+        try:
+            value = json.loads(source)
+        except (ValueError, RecursionError):
+            return False
+        return isinstance(value, dict) and "subagent" in value
+    return False
+
+
+def _terminal_in_tail(stream, size, session, turn, since):
+    offset = max(0, size - RECONCILE_TAIL)
+    if offset:
+        stream.seek(offset - 1)
+        aligned = stream.read(1) == b"\n"
+    else:
+        stream.seek(0)
+        aligned = True
+    tail = stream.read(size - offset)
+    complete = tail.rfind(b"\n") + 1
+    before = complete
+    needle = turn.encode("ascii")
+    while (match := tail.rfind(needle, 0, before)) >= 0:
+        start = tail.rfind(b"\n", 0, match) + 1
+        end = tail.find(b"\n", match, complete) + 1
+        before = start
+        if (start or aligned) and 0 < end - start <= MAX_LINE:
+            event = desktop_event(tail[start:end], session, since)
+            if event and event[2] == turn and event[0] != "UserPromptSubmit":
+                return event, offset + end
+    return None
 
 
 @dataclass(frozen=True)
@@ -141,7 +196,11 @@ class DesktopActivity:
         self.database = None
         self.status = "Looking for local Desktop activity"
         self.next_discovery = 0.0
+        self.next_reconcile = 0.0
         self.files = {}
+        self.working_turns = {}
+        self.checked_tails = {}
+        self.reconciled_through = {}
         self.completed_turns = {}
         self.questions = {}
         self.legacy_reads: dict[str, dict[str, _LegacyReadSample]] = {}
@@ -166,9 +225,7 @@ class DesktopActivity:
                 return False
             with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.1)) as db:
                 row = db.execute("SELECT source FROM threads WHERE id = ?", (session,)).fetchone()
-            if row and isinstance(row[0], str) and row[0].startswith("{"):
-                source = json.loads(row[0])
-                return isinstance(source, dict) and "subagent" in source
+            return bool(row and _worker_source(row[0]))
         except (OSError, sqlite3.Error, ValueError):
             pass
         return False
@@ -209,9 +266,10 @@ class DesktopActivity:
         with path.open("rb") as stream:
             size = stream.seek(0, os.SEEK_END)
             cursor = self.cursors.get(path)
+            if path in self.reconciled_through and self.reconciled_through[path] > size:
+                del self.reconciled_through[path]
             if cursor is None or size < cursor.offset:
-                offset = max(0, size - INITIAL_TAIL)
-                cursor = self.cursors[path] = _Cursor(offset, discard=offset > 0)
+                cursor = self.cursors[path] = _initial_cursor(stream, size, self.since)
             if session not in self.questions:
                 self.questions[session] = DesktopQuestions(self.since)
             questions = self.questions[session]
@@ -235,7 +293,10 @@ class DesktopActivity:
                     if event[0] in ("Stop", "Interrupt", "TurnEnded"):
                         for name, call in questions.end_turn():
                             yield name, session, call
-                    yield event
+                    # The independent tail check may have already settled a
+                    # newer turn. Catch up on replies without reviving starts.
+                    if cursor.offset > self.reconciled_through.get(path, 0) or event[0] == "Stop":
+                        yield event
                 else:
                     for name, call in questions.read(raw):
                         yield name, session, call
@@ -335,6 +396,41 @@ class DesktopActivity:
         receipt_sessions = {session for session, _, _ in receipts}
         yield from self.read_legacy_replies(set(sessions) - receipt_sessions)
 
+    def remember_completion(self, event):
+        name, session, turn = event
+        if name in ("Stop", "Interrupt", "TurnEnded"):
+            turns = self.completed_turns.setdefault(session, {})
+            turns[turn] = name == "Stop" or turns.get(turn, False)
+
+    def reconcile_working(self):
+        working = self.working_turns
+        files = {session: path for path, session in self.files.items()}
+        self.checked_tails = {session: checked for session, checked in self.checked_tails.items()
+                              if session in working}
+        for session, turn in working.items():
+            path = files.get(session)
+            if path is None:
+                # A hook can precede indexing. A confirmed background worker
+                # must not leave the project or profile looking active.
+                if self.scope.mode != "thread" and self.is_background_thread(session):
+                    yield "SessionEnd", session, None
+                continue
+            try:
+                with path.open("rb") as stream:
+                    stats = os.fstat(stream.fileno())
+                    checked = path, turn, stats.st_size, stats.st_mtime_ns
+                    if self.checked_tails.get(session) == checked:
+                        continue
+                    terminal = _terminal_in_tail(stream, stats.st_size, session, turn, self.since)
+                    self.checked_tails[session] = checked
+            except OSError:
+                continue
+            if terminal:
+                event, offset = terminal
+                self.reconciled_through[path] = max(offset, self.reconciled_through.get(path, 0))
+                self.remember_completion(event)
+                yield event
+
     def poll(self):
         now = time.monotonic()
         if now >= self.next_discovery:
@@ -353,13 +449,13 @@ class DesktopActivity:
                     self.status = "Watching local Desktop activity" if self.database else "Local Desktop activity unavailable"
             except (sqlite3.Error, OSError, ValueError):
                 self.status = "Local Desktop activity unavailable"
+        if now >= self.next_reconcile:
+            self.next_reconcile = now + RECONCILE_INTERVAL
+            yield from self.reconcile_working()
         for path, session in self.files.items():
             try:
                 for event in self.read(path, session):
-                    name, _, turn = event
-                    if name in ("Stop", "Interrupt", "TurnEnded"):
-                        turns = self.completed_turns.setdefault(session, {})
-                        turns[turn] = name == "Stop" or turns.get(turn, False)
+                    self.remember_completion(event)
                     yield event
             except OSError:
                 continue
