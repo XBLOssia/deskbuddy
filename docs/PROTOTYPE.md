@@ -349,10 +349,21 @@ See the [firmware build instructions](../firmware/prism_test/README.md#build-and
 
 ## Hardware direction
 
-Open **View → Prism sleep…** to enable idle sleep and choose a delay from
-1 to 1,440 minutes. It starts off with a five-minute delay ready to use.
-The delay starts when the prism is idle and the alert queue is empty. Pending
-notices keep the prism awake at its current manual or scheduled brightness.
+Open **View → Prism idle display…** to choose **Show clock** or **Screen off**
+after 1 to 1,440 idle minutes. The default delay is five minutes. A timer,
+active work, or a pending notice takes over the display. The brightness schedule
+also applies to the clock.
+
+The live settings preview shows the selected pet, with a slow hop even when
+the prism uses Symbol view for its states. **Gentle animation** controls that
+motion. Digital clocks use 24-hour time with optional seconds to the right.
+The default Diogenes typeface is Bangers. Analog faces offer Cathedral,
+Mercedes, and Sword hands, optional seconds, four dial markings, and a date
+capsule at 3, 4:30, or 6. If the PC disconnects during an idle clock, the prism
+keeps time at the last synced UTC offset and shows **Offline** above the clock.
+Desk Buddy resends the clock layers and time after a prism restart.
+Source users can add the preview tools with
+`python -m pip install --target .local/image-tools Pillow`.
 
 In **Brightness schedule…**, type a city or region in **Time zone or city** to
 filter the list. Press **Down** to open the matches and **Enter** to select one.

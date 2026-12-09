@@ -7,6 +7,7 @@ def verify_bundle():
     from astral import Observer
     from zoneinfo import ZoneInfo, available_timezones
     from deskbuddy.brightness_schedule import schedule_location
+    from deskbuddy.idle_clock import clock_font
     from deskbuddy.paths import asset_root
     from deskbuddy.symbols import ROLES, motion_path, sprite_path
     from firmware.prism_test.setup_prism import open_prism_setup
@@ -18,6 +19,7 @@ def verify_bundle():
     assert (asset_root() / 'assets/pets/diogenes/appearance.json').is_file()
     assert all(sprite_path(role).is_file() for role in ROLES)
     assert motion_path().is_file()
+    assert clock_font('bangers', 20).getname()[0] == 'Bangers'
 
 def verify_ui():
     import tempfile
@@ -99,6 +101,9 @@ def verify_ui():
         app.clear_simulations()
         app.view_choice.set("Symbol")
         app.choose_view()
+        # These assertions verify the settled artwork selected by reduced motion.
+        app.motion.set(False)
+        app.change_motion()
         app.cycle_usage_test()
         app.cycle_usage_test()
         assert "Test · Codex out of usage" == app.compact_status.cget("text")
@@ -110,12 +115,14 @@ def verify_ui():
         assert len(frames) == last_frame + 1 == 17
         assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(frames[-1])
         app.cycle_usage_test()
-        assert app.buddy.last_mood == "recovery"
+        assert app.model.mood() == "recovery"
         assert app.compact_status.cget("text") == "Test · Codex usage restored"
         recovered = app.pet.frames("exhausted", px(216))[0]
         assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(recovered)
         app.cycle_usage_test()
-        assert app.buddy.last_mood == "idle"
+        assert app.model.mood() == "idle"
+        app.motion.set(True)
+        app.change_motion()
         app.view_choice.set("Symbol")
         app.choose_view()
         now = [app.model.clock()]
@@ -190,7 +197,7 @@ def verify_ui():
         app.close_compact()
         app.open_prism_sleep()
         sleep_window = next(window for window in root.winfo_children()
-                            if isinstance(window, tk.Toplevel) and window.title() == 'Prism sleep')
+                            if isinstance(window, tk.Toplevel) and window.title() == 'Prism idle display')
 
         def descendants(widget):
             for child in widget.winfo_children():
@@ -250,10 +257,22 @@ def verify_ui():
             activity_window.destroy()
 
         widgets = list(descendants(sleep_window))
-        enabled = next(widget for widget in widgets if isinstance(widget, ttk.Checkbutton))
+        enabled = next(widget for widget in widgets if isinstance(widget, ttk.Radiobutton)
+                       and widget.cget('text') == 'Screen off')
         minutes = next(widget for widget in widgets if isinstance(widget, ttk.Entry))
         save_sleep = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
         assert minutes.get() == '5' and 'selected' not in enabled.state()
+        preview = next(widget for widget in widgets if isinstance(widget, tk.Canvas) and hasattr(widget, 'photo'))
+        assert preview.photo.width() == preview.photo.height() == 240
+        face, font_picker, hands, legend, date = [widget for widget in widgets if isinstance(widget, ttk.Combobox)]
+        assert font_picker.get() == 'Bangers'
+        face.set('Analog')
+        hands.set('Sword')
+        legend.set('Dive markers')
+        date.set('4:30')
+        show_seconds = next(widget for widget in widgets if isinstance(widget, ttk.Checkbutton)
+                            and widget.cget('text') == 'Show seconds')
+        show_seconds.invoke()
         enabled.invoke()
         minutes.delete(0, 'end')
         minutes.insert(0, '0')
@@ -264,6 +283,9 @@ def verify_ui():
         save_sleep.invoke()
         settings = load_state(app.state_path)
         assert settings.prism_idle_sleep and settings.prism_idle_minutes == 12
+        assert settings.idle_clock.face == 'analog' and settings.idle_clock.hands == 'sword'
+        assert settings.idle_clock.legend == 'dive' and settings.idle_clock.date == '4:30'
+        assert settings.idle_clock.seconds
         app.open_prism_setup()
         app.open_brightness_schedule()
         root.update()

@@ -8,6 +8,8 @@ import re
 import secrets
 import time
 
+from .idle_clock import ClockOptions
+
 
 PRIORITY = {"name": 0, "timer": 0, "calendar": 0, "input": 1, "reply": 2}
 REPLY_FOREGROUND_SECONDS = 15
@@ -103,6 +105,7 @@ class Model:
         self.prism_pulses = False
         self.prism_idle_sleep = False
         self.prism_idle_minutes = DEFAULT_IDLE_SLEEP_MINUTES
+        self.idle_clock = ClockOptions()
 
     def notify(self, key, kind, title, detail, simulated=False, *, session_id=None):
         if kind not in PRIORITY:
@@ -360,7 +363,8 @@ class Model:
         return {"version": 1, "timer": timer, "countdown_run": self.countdown_run,
                 "alerts": [asdict(a) for a in self.alerts if a.kind == "timer" and not a.simulated],
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
-                "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes}
+                "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes,
+                "idle_clock": asdict(self.idle_clock)}
 
     @classmethod
     def restore(cls, data, clock=None, *, timer_clock=None):
@@ -419,6 +423,7 @@ class Model:
                 not 1 <= idle_minutes <= MAX_IDLE_SLEEP_MINUTES):
             raise ValueError("Invalid prism idle sleep settings")
         model.prism_idle_sleep, model.prism_idle_minutes = idle_sleep, idle_minutes
+        model.idle_clock = ClockOptions.restore(data.get("idle_clock", {}))
         model.tick()
         return model
 

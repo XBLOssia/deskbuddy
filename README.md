@@ -36,7 +36,7 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - Optional prism brightness pulses distinguish a name alert from timer completion.
 - **View → Name alerts…** selects a microphone and tunes offline name detection.
   Listening starts only on request. See [name alert setup](docs/PROTOTYPE.md#local-name-alerts).
-- Optional **Prism sleep** turns the backlight off after an idle period. The default delay is five minutes.
+- **Prism idle display** shows a themed clock or turns the screen off after the idle delay.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
 - **Test calendar alert** previews how a calendar event shares the highest
   alert priority with name calls and timer completion.

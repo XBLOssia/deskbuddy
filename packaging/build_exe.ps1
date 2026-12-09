@@ -29,9 +29,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stagedPet 'symbols') | Out
 foreach ($file in $assetFiles) {
     Copy-Item -LiteralPath (Join-Path $project "assets/pets/diogenes/$file") -Destination (Join-Path $stagedPet $file)
 }
+$stagedClock = Join-Path $runDir 'input/assets/clock'
+New-Item -ItemType Directory -Force -Path $stagedClock | Out-Null
+foreach ($file in @('Bangers-Regular.ttf', 'Bangers-OFL.txt')) {
+    Copy-Item -LiteralPath (Join-Path $project "assets/clock/$file") -Destination $stagedClock
+}
 
 $toolPaths = @('.local/packaging-tools', '.local/solar-tools', '.local/timezone-tools',
-    '.local/hardware-tools', '.local/approval-tools', '.local/tray-tools')
+    '.local/hardware-tools', '.local/approval-tools', '.local/tray-tools', '.local/image-tools')
 $nameArgs = @()
 if ($WithNameAlerts) {
     $toolPaths += '.local/name-alert-tools'
@@ -45,7 +50,7 @@ $toolDirs = $toolPaths |
 $oldPythonPath = $env:PYTHONPATH
 try {
     $env:PYTHONPATH = (($toolDirs + @($project)) | Where-Object { $_ }) -join ';'
-    python -c "import PyInstaller, astral, tzdata, serial, websockets, pystray"
+    python -c "import PyInstaller, astral, tzdata, serial, websockets, pystray, PIL.ImageTk"
     if ($LASTEXITCODE -ne 0) { throw 'Missing build dependencies. See docs/WINDOWS-EXE.md.' }
     if ($WithNameAlerts) {
         python -c "import sounddevice, vosk"

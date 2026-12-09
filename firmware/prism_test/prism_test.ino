@@ -6,6 +6,7 @@
 #include "pet.h"
 #include "prism_update.h"
 #include "local_countdown.h"
+#include "idle_clock.h"
 
 // Display configuration adapted from joebentham/desk-buddy (MIT).
 class PrismDisplay : public lgfx::LGFX_Device {
@@ -27,6 +28,8 @@ public:
 PrismDisplay display;
 LGFX_Sprite usageSprite(&display);
 LGFX_Sprite statusSprite(&display);
+IdleClock idleClock(display);
+bool clockShown = false, clockOffline = false;
 Preferences prefs;
 String command;
 WiFiServer server(4210);
@@ -88,9 +91,19 @@ static_assert(!idleSleepDue(59999, 0, 1) && idleSleepDue(60000, 0, 1) &&
               !idleSleepDue(60000, 0, 0) && idleSleepDue(59999, UINT32_MAX, 1),
               "Invalid idle sleep timing");
 
+bool quietIdle() {
+  return !countdown.installed() && state == "IDLE" && pendingAlerts == 0 && !loadFlags;
+}
+
 bool isIdleSleeping(uint32_t now) {
-  return !countdown.installed() && state == "IDLE" && pendingAlerts == 0 && !loadFlags && idleSleepMinutes &&
+  return quietIdle() && idleSleepMinutes &&
          (idleSleepLatched || idleSleepDue(now, idleSince, idleSleepMinutes));
+}
+
+bool showIdleClock(uint32_t now) {
+  return idleClock.available() && !idleSleepMinutes && !countdown.installed() &&
+         ((quietIdle() && idleSleepDue(now, idleSince, idleClock.minutes())) ||
+          (state == "OFFLINE" && clockOffline));
 }
 
 void restartIdleTimer(uint32_t now) {
@@ -437,6 +450,8 @@ bool drawStatusLoop(const String &shown, StatusRole role, uint8_t frame) {
 }
 
 void drawPet() {
+  clockShown = false;
+  idleClock.redraw();
   const String shown = displayedState();
   drawnLowArtwork = nullptr;
   drawnUsageArt = UINT8_MAX;
@@ -543,6 +558,13 @@ void handleCommand(const String& line) {
     Serial.println("OK " + String(displayedPending()));
   } else if (line == "REPLIES?") {
     Serial.println("OK " + String(parkedReplies));
+  } else if (line == "CLOCK?") {
+    Serial.printf("OK %u %u %u %u %u %lld\n", clockShown, clockOffline, idleClock.analog(),
+                  idleClock.aperture(), idleClock.drawnFrame(), (long long)idleClock.timeNow());
+  } else if (line == "CLOCKWAIT?") {
+    const uint32_t now = millis();
+    Serial.printf("OK %u %lu %u %u %u %u\n", idleClock.minutes(), (unsigned long)(now-idleSince),
+                  quietIdle(), showIdleClock(now), idleClock.hasCanvas(), drivenBrightness);
   } else if (line == "SLEEP?") {
     if (!brightnessReady) Serial.println("ERR backlight unavailable");
     else Serial.println("OK " + String(idleSleepMinutes) + " " +
@@ -652,15 +674,45 @@ void loop() {
   }
   if (!client || !client.connected()) {
     if (client) client.stop();
+    if (idleClock.uploading()) idleClock.cancelUpload();
     client = server.available();
     if (client) { incoming = ""; clientStarted = millis(); }
   }
-  while (client && client.available() && millis() - clientStarted <= 2000) {
+  if (idleClock.uploading()) idleClock.receive(client);
+  while (!idleClock.uploading() && client && client.available() && millis() - clientStarted <= 2000) {
     char c = client.read();
     if (c == '\n') {
       int tab = incoming.indexOf('\t');
       String key = prefs.getString("key", "");
       bool paired = tab == 32 && key.length() == 32 && incoming.substring(0, tab) == key;
+      if (paired && incoming.startsWith("CLOCK ", tab+1)) {
+        String action = incoming.substring(tab+7);
+        const char *reply = "ERR";
+        if (action == "CAPS") {
+          reply = "OK CLOCK";
+        } else if (action == "DATA" && idleClock.beginUpload()) {
+          clientStarted = millis();
+          incoming = "";
+          break;
+        } else if (action == "OFF") {
+          idleClock.disable();
+          clockOffline = false;
+          reply = "OK CLOCK";
+        } else if (action.startsWith("TIME\t")) {
+          const char *start = action.c_str()+5;
+          char *separator, *end;
+          const long long wall = strtoll(start, &separator, 10);
+          const uint16_t prior = idleClock.minutes();
+          if (separator != start && *separator == '\t') {
+            const unsigned long waitMinutes = strtoul(separator+1, &end, 10);
+            if (!*end && waitMinutes <= MAX_IDLE_SLEEP_MINUTES && idleClock.sync(wall, waitMinutes)) {
+              if (prior != waitMinutes) restartIdleTimer(millis());
+              reply = "OK CLOCK";
+            }
+          }
+        }
+        client.println(reply); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.substring(tab + 1) == "CAPS") {
         client.println("OK V6"); client.stop(); incoming = ""; break;
       }
@@ -823,9 +875,12 @@ void loop() {
         bool badgeChanged = parkedReplies != nextReplies;
         uint8_t nextLoadFlags = loadText.toInt();
         bool loadChanged = loadFlags != nextLoadFlags;
-        if (changed || viewChanged || nextPhase != phase || nextSeconds != seconds ||
+        const bool resumeIdleClock = clockOffline && next == "IDLE" && !nextPending && !nextLoadFlags &&
+                                     !nextIdleMinutes && !countdown.installed();
+        clockOffline = false;
+        if (!resumeIdleClock && (changed || viewChanged || nextPhase != phase || nextSeconds != seconds ||
             nextFraction != fraction || nextPending != pendingAlerts || badgeChanged ||
-            loadChanged || nextIdleMinutes != idleSleepMinutes) {
+            loadChanged || nextIdleMinutes != idleSleepMinutes)) {
           restartIdleTimer(lastMessage);
         }
         idleSleepMinutes = nextIdleMinutes;
@@ -840,8 +895,8 @@ void loop() {
         if (changed || viewChanged || loopChanged || localVisibilityChanged) statusLoopStarted = lastMessage;
         if (changed || viewChanged || usageMotionChanged || loopChanged || loadChanged ||
             (badgeChanged && !parkedReplies) || localVisibilityChanged) {
-          drawPet();
-        } else {
+          if (!clockShown || !showIdleClock(lastMessage)) drawPet();
+        } else if (!clockShown) {
           if (badgeChanged) drawReplyBadge(display);
           drawFooter();
         }
@@ -852,16 +907,22 @@ void loop() {
     if (c != '\r') incoming += c;
     if (incoming.length() > 200) { client.stop(); incoming = ""; break; }
   }
-  if (client && millis() - clientStarted > 2000) client.stop();
+  if (client && millis() - clientStarted > (idleClock.uploading() ? 6000 : 2000)) {
+    idleClock.cancelUpload();
+    client.stop();
+  }
   if (state != "OFFLINE" && millis() - lastMessage > 20000) {
+    clockOffline = showIdleClock(millis());
     state = "OFFLINE";
     alertPulses = false;
     usageAnimation = false;
     pendingAlerts = 0;
     parkedReplies = 0;
     loadFlags = 0;
-    restartIdleTimer(millis());
-    drawPet();
+    if (!clockOffline) {
+      restartIdleTimer(millis());
+      drawPet();
+    }
   }
   const uint32_t now = millis();
   if (countdown.advance(now)) {
@@ -882,7 +943,12 @@ void loop() {
       drawLoadBadges(display);
     }
   }
-  if (statusLoop && drivenBrightness && drawnStatusFrame != UINT8_MAX && statusSprite.getBuffer()) {
+  if (showIdleClock(now)) {
+    if (drivenBrightness) clockShown = idleClock.draw(clockOffline, statusLoop);
+  } else if (clockShown) {
+    drawPet();
+  }
+  if (!clockShown && statusLoop && drivenBrightness && drawnStatusFrame != UINT8_MAX && statusSprite.getBuffer()) {
     const String shown = displayedState();
     const StatusRole role = statusRole(shown);
     const uint8_t frame = statusArtworkFrame(role, now);

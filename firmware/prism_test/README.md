@@ -248,3 +248,13 @@ The experimental TCP link uses a key, but does not encrypt traffic. Use it on
 a trusted local network; do not forward port 4210 to the internet. If the
 device receives a different address, pair again using the new address. A
 router reservation or automatic discovery can be added later.
+
+## Idle clock
+
+[Bangers font license](../../assets/clock/Bangers-OFL.txt) accompanies the desktop clock assets.
+When clock mode is selected, the paired desktop sends a bounded RGB565 face,
+digit tiles, and pet frames in a separate authenticated transfer. The prism
+keeps those layers in PSRAM and calculates hands, time, and pet motion locally.
+USB `CLOCK?` reports visibility, disconnected status, analog mode, date
+position, hop frame, and the locally offset epoch for diagnostics.
+`CLOCKWAIT?` reports the configured delay, elapsed idle time, and display gates.

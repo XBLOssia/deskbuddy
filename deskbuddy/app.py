@@ -19,7 +19,9 @@ from zoneinfo import ZoneInfo
 
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .calendar_window import open_calendar_window
-from .model import MAX_IDLE_SLEEP_MINUTES, Model, SESSION_LABELS, load_state, save_state
+from .model import Model, SESSION_LABELS, load_state, save_state
+from .idle_clock import ClockArtwork
+from .idle_clock_window import open_idle_clock_window
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
@@ -309,6 +311,8 @@ class App:
         self.prism_update_window = None
         self.name_window = None
         self.calendar_window = None
+        self.idle_display_window = None
+        self.clock_error = ""
         self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
                               if sys.platform == "win32" else None)
         self.name_listener = None
@@ -363,7 +367,7 @@ class App:
         self.prism = PrismLink(*pairing) if pairing else None
         if self.prism:
             self.prism.set_alert_pulses(self.model.prism_pulses)
-            self.prism.set_idle_sleep(self.model.prism_idle_minutes if self.model.prism_idle_sleep else 0)
+            self.sync_prism_idle()
         self.view_path = self.state_path.parent / 'prism_view.json'
         self.view_storage_ok = True
         try:
@@ -465,7 +469,7 @@ class App:
         self.prism_status.pack(fill="x", pady=(8, 0))
         button(left, "Prism setup…", self.open_prism_setup, padx=8).pack(anchor="w", pady=(8, 0))
         button(left, "Brightness schedule…", self.open_brightness_schedule, padx=8).pack(anchor="w", pady=(5, 0))
-        button(left, "Prism sleep…", self.open_prism_sleep, padx=8).pack(anchor="w", pady=(5, 0))
+        button(left, "Prism idle display…", self.open_prism_sleep, padx=8).pack(anchor="w", pady=(5, 0))
         self.prism_pulses = tk.BooleanVar(value=self.model.prism_pulses)
         tk.Checkbutton(left, text="Pulse prism on priority alerts", variable=self.prism_pulses,
                        command=self.change_prism_pulses, bg=CARD, fg=TEXT,
@@ -611,7 +615,7 @@ class App:
         view.add_command(label="Name alerts…", command=self.open_name_alerts)
         if self.calendar_sync is not None:
             view.add_command(label="Google Calendar…", command=self.open_google_calendar)
-        view.add_command(label="Prism sleep…", command=self.open_prism_sleep)
+        view.add_command(label="Prism idle display…", command=self.open_prism_sleep)
         view.add_command(label="Prism firmware…", command=self.open_prism_update)
         view.add_separator()
         for name, section in (("Timer", timer), ("Alerts", attention), ("Buddy and prism", left), ("Test signals", tests)):
@@ -820,42 +824,38 @@ class App:
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
 
     def open_prism_sleep(self):
-        window = tk.Toplevel(self.root)
-        window.title("Prism sleep")
-        page = ScrollPane(window)
-        content = ttk.Frame(page.canvas, padding=16)
-        page.set_content(content)
-        enabled = tk.BooleanVar(value=self.model.prism_idle_sleep)
-        minutes = tk.StringVar(value=str(self.model.prism_idle_minutes))
-        ttk.Checkbutton(content, text="Sleep when idle", variable=enabled).grid(
-            row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(content, text="Minutes before sleep").grid(row=1, column=0, sticky="w", pady=8)
-        ttk.Entry(content, textvariable=minutes, width=8).grid(row=1, column=1, sticky="w", padx=(12, 0))
-        detail = tk.StringVar(value="Idle sleep starts when the prism is idle and the alert queue is empty.")
-        ttk.Label(content, textvariable=detail, wraplength=px(320)).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        if self.idle_display_window is not None and self.idle_display_window.winfo_exists():
+            self.idle_display_window.lift()
+            return
+        self.idle_display_window = open_idle_clock_window(self.root, self.model, lambda: self.pet, self.save_prism_idle)
 
-        def save():
-            timeout = minutes.get().strip()
-            if (not timeout.isascii() or not timeout.isdigit() or len(timeout) > 4 or
-                    not 1 <= int(timeout) <= MAX_IDLE_SLEEP_MINUTES):
-                detail.set(f"Enter a whole number from 1 to {MAX_IDLE_SLEEP_MINUTES} minutes.")
-                return
-            previous = self.model.prism_idle_sleep, self.model.prism_idle_minutes
-            self.model.prism_idle_sleep, self.model.prism_idle_minutes = enabled.get(), int(timeout)
-            if not self.persist():
-                self.model.prism_idle_sleep, self.model.prism_idle_minutes = previous
-                detail.set("The sleep setting could not be saved.")
-                return
-            if self.prism:
-                self.prism.set_idle_sleep(int(timeout) if enabled.get() else 0)
-            window.destroy()
+    def save_prism_idle(self, sleep, minutes, options):
+        model = self.model
+        previous = model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock
+        model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock = sleep, minutes, options
+        if not self.persist():
+            model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock = previous
+            return "The idle display setting could not be saved."
+        self.sync_prism_idle()
+        return self.clock_error
 
-        ttk.Button(content, text="Save", command=save).grid(row=3, column=0, sticky="w", pady=(12, 0))
-        ttk.Button(content, text="Cancel", command=window.destroy).grid(row=3, column=1, sticky="e", pady=(12, 0))
-        window.bind("<Escape>", lambda event: window.destroy())
-        content.update_idletasks()
-        fit_window(window, max(px(365), content.winfo_reqwidth() + px(20)), content.winfo_reqheight() + px(12))
+    def sync_prism_idle(self):
+        self.clock_error = ""
+        if not self.prism:
+            return
+        minutes = self.model.prism_idle_minutes
+        if self.model.prism_idle_sleep:
+            self.prism.set_idle_sleep(minutes)
+            self.prism.set_idle_clock()
+        else:
+            self.prism.set_idle_sleep(0)
+            try:
+                artwork = ClockArtwork(self.model.idle_clock, self.pet).payload()
+            except (ImportError, OSError, ValueError):
+                self.prism.set_idle_clock()
+                self.clock_error = "Idle clock artwork could not load. Check the image tools and selected pet."
+            else:
+                self.prism.set_idle_clock(minutes, artwork)
 
     def open_brightness_schedule(self):
         window = tk.Toplevel(self.root)
@@ -1087,6 +1087,7 @@ class App:
             self.compact_buddy.pet = pet
             self.compact_buddy.last_mood = None
         self.update_pet_choices()
+        self.sync_prism_idle()
         self.render()
 
     def choose_pet(self, event=None):
@@ -1532,6 +1533,9 @@ class App:
                 lines.append(extra)
             if self.model.prism_idle_sleep and self.prism.idle_sleep_supported is False:
                 lines.append("Auto-sleep requires newer prism firmware.")
+            clock_status = self.clock_error or self.prism.clock_status
+            if isinstance(clock_status, str) and clock_status:
+                lines.append(clock_status)
             if self.prism.name_label_supported is False:
                 lines.append("The Name Alert label requires newer prism firmware.")
             if self.prism.input_label_supported is False:

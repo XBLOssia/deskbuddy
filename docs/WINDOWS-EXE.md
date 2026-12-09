@@ -11,7 +11,7 @@ To build from source on Windows with Python 3.10 or newer, install the build
 dependencies into the project's ignored tools directory:
 
 ```powershell
-python -m pip install --target .local/packaging-tools PyInstaller==6.22.3 astral==3.2 tzdata pyserial websockets==16.0 pystray==0.19.5
+python -m pip install --target .local/packaging-tools PyInstaller==6.22.3 astral==3.2 tzdata pyserial websockets==16.0 pystray==0.19.5 Pillow
 ```
 
 Run `.\packaging\build_exe.ps1` from PowerShell in the

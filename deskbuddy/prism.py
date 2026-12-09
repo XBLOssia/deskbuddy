@@ -1,10 +1,12 @@
 """Experimental local-network output to a paired prism."""
+from datetime import datetime
 import ipaddress
 import json
 import math
 import re
 import socket
 import threading
+import time
 from pathlib import Path
 
 from .connectivity import CONNECTION_STATES
@@ -118,6 +120,11 @@ class PrismLink:
         self.status_loop_supported = None
         self.idle_sleep_minutes = 0
         self.idle_sleep_supported = None
+        self.clock_config = None
+        self.clock_supported = None
+        self.clock_installed = None
+        self.clock_status = ""
+        self.next_clock_sync = 0.0
         self.name_label_supported = None
         self.input_label_supported = None
         self.calendar_label_supported = None
@@ -220,10 +227,59 @@ class PrismLink:
         if changed:
             self.wake.set()
 
+    def set_idle_clock(self, minutes=0, payload=None):
+        if (type(minutes) is not int or not 0 <= minutes <= MAX_IDLE_SLEEP_MINUTES or
+                (payload is None) != (minutes == 0)):
+            raise ValueError("Invalid prism clock settings.")
+        with self.lock:
+            old, self.clock_config = self.clock_config, (minutes, payload)
+        if old != self.clock_config:
+            self.wake.set()
+
+    def sync_idle_clock(self, config):
+        if config is None:
+            return
+        minutes, payload = config
+        try:
+            if self.clock_supported is None:
+                caps = self.exchange(f"{self.key}\tCLOCK CAPS\n")
+                if caps not in (b"OK CLOCK", b"ERR"):
+                    raise OSError("Unexpected clock capability response.")
+                self.clock_supported = caps == b"OK CLOCK"
+            if not self.clock_supported:
+                self.clock_status = "Idle clock requires newer prism firmware." if payload else ""
+                return
+            if payload is None:
+                if self.clock_installed != config and self.exchange(f"{self.key}\tCLOCK OFF\n") != b"OK CLOCK":
+                    raise OSError("Could not turn off the prism clock.")
+                self.clock_installed = config
+                self.clock_status = ""
+                return
+            changed = config != self.clock_installed
+            if changed and (self.clock_installed is None or self.clock_installed[1] != payload):
+                start = f"{self.key}\tCLOCK DATA\n".encode("ascii")
+                if self.exchange(start+payload) != b"OK CLOCK":
+                    raise OSError("The prism did not accept the clock artwork.")
+            if changed or time.monotonic() >= self.next_clock_sync:
+                now = datetime.now().astimezone()
+                wall = int(now.timestamp()+now.utcoffset().total_seconds())
+                if self.exchange(f"{self.key}\tCLOCK TIME\t{wall}\t{minutes}\n") != b"OK CLOCK":
+                    raise OSError("The prism needs the clock artwork again.")
+                self.next_clock_sync = time.monotonic()+30
+            self.clock_installed = config
+            self.clock_status = ""
+        except OSError:
+            self.clock_installed = None
+            self.clock_status = "Waiting to sync idle clock…" if payload else ""
+
     def exchange(self, message):
         with socket.create_connection((self.host, 4210), timeout=2) as sock:
             sock.settimeout(2)
-            sock.sendall(message.encode("ascii"))
+            if isinstance(message, bytes):
+                sock.settimeout(6)
+            else:
+                message = message.encode("ascii")
+            sock.sendall(message)
             # The prism closes each connection after one newline-terminated
             # response. Read the complete line even if TCP splits it.
             response = b""
@@ -260,6 +316,7 @@ class PrismLink:
                     countdown, armed = self.countdown, self.armed_countdown
                     load_flags = self.load_flags
                     timer_pulses = self.alert_pulses
+                    idle_clock = self.clock_config
                 if motion_enabled and self.status_loop_supported is None:
                     cap = self.exchange(f"{self.key}\tCAPS LOOP\n") if supports_count else b"ERR"
                     if cap not in (b"OK V11", b"ERR"):
@@ -416,12 +473,15 @@ class PrismLink:
                         if completed:
                             self.finished_countdown = countdown[0]
                 self.status = "Connected"
+                self.sync_idle_clock(idle_clock)
             except OSError:
                 supports_count = None
                 supports_codex = None
                 supports_badge = None
                 supports_sleep = None
                 self.idle_sleep_supported = None
+                self.clock_supported = None
+                self.clock_installed = None
                 self.countdown_supported = None
                 self.load_supported = None
                 self.status_loop_supported = None
