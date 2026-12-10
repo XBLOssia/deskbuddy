@@ -202,6 +202,25 @@ class ModelTests(unittest.TestCase):
         self.model.acknowledge("second")
         self.assertEqual([alert.key for alert in self.model.attention().parked_replies], ["first"])
 
+    def test_dismiss_all_clears_parked_and_foreground_notices_but_retains_live_input(self):
+        self.model.codex_event("Stop", "read-chat", "turn")
+        reply = self.model.alerts[0]
+        reply.created -= 16
+        self.model.codex_event("UserPromptSubmit", "working-chat", "active")
+        self.model.codex_event("QuestionOpened", "working-chat", "question")
+        self.model.codex_event("ApprovalOpened", "working-chat", None)
+        self.model.test_calendar()
+        self.model.test_name()
+        self.model.notify("timer:finished", "timer", "Time is up", "Timer finished")
+
+        self.assertEqual(self.model.attention().parked_replies, [reply])
+        self.assertTrue(self.model.dismiss_all())
+        self.assertEqual([alert.kind for alert in self.model.queue()], ["input", "input"])
+        self.assertEqual(self.model.counts(), (1, 2, 0))
+        self.assertFalse(self.model.dismiss_all())
+        self.assertFalse(self.model.codex_event("Stop", "read-chat", "turn"))
+        self.assertEqual(self.model.snapshot()["alerts"], [])
+
     def test_repeated_name_alerts_coalesce_until_acknowledged(self):
         for _ in range(5):
             self.model.test_name()

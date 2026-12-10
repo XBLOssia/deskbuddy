@@ -95,6 +95,8 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 | Optional calendar integration | Read-only Google Calendar pilot with a multiple-calendar picker and foreground alerts for timed events. Apple and Outlook are later options. | Verify consent and reconnect with a real Google account. Fixture checks cover multiple calendars, calendar removal, cancellation filtering, time offsets, and duplicate alerts. |
 | Physical output | The prism keeps an armed countdown when heartbeats stop and otherwise shows an offline state. The desktop waits five seconds between failed attempts and sends the latest snapshot after reconnecting. | A live power-cycle check confirmed that the prism showed the latest desktop state on reconnect. Automated checks cover incomplete acknowledgments, retry pacing and state replay. Viewing-distance legibility and tap behavior still need checking. |
 | Distance-friendly appearance | Offer a selectable symbol-only view using the pot's recognizable status motifs and colors, alongside the character view, and connect the preview and physical-device choice. | Check each state at the user's usual viewing distances, retain legible text or shape cues, and verify selection, restart, and reconnect. |
+| Clock as the main prism view (local prototype) | Let the user choose the existing clock face as the normal display. Show it immediately, including during ordinary activity, without waiting for the idle delay. | Check startup and the Idle-to-Working transition. Verify that priority alerts can take the foreground and that the clock returns after dismissal. |
+| Clock overlay for Symbol view (local prototype) | Offer digital time over the current status symbol with a dark or transparent background. Preview the time and symbol together in Pet & Display. | Compare placements on the 240 × 240 prism at desk distance and across the room. Check that the motif, unread badge, and timer remain legible together. |
 | Integrated setup and Windows app | Bring prism configuration and the companion preview together, and provide a Windows executable with persistent user settings. | Check installation/launch, existing settings migration, USB and Wi-Fi setup, assets, dependencies, and behavior when launched without a console. |
 | Network setup and diagnostics | After the basic Wi-Fi link, offer DHCP or a user-specified static IP with subnet, gateway and DNS, and a way to view/copy the device's Wi-Fi MAC address. | Verify static settings, reconnect and fallback/recovery from invalid settings, duplicate-address handling and changing networks. Avoid publishing actual network identifiers. |
 | Optional attention patterns | The prism has opt-in double pulses for name alerts and slower breathing for timer completion. Steady is the default. | Check the patterns at viewing distance and with quiet hours and overlapping alerts. The timer, label, and artwork remain visible during a pulse. |
@@ -119,19 +121,19 @@ reachable, unavailable, or unknown. Service adapters can reuse the built-in
 connection artwork, offline labels and alert priority. The prism receives a
 fixed status label and keeps the current timer and alert counts.
 
-- **ComfyUI.** Start with read-only queue status for local reachability and
-  work in progress. `GET /prompt` supplies a queue summary, while `GET /queue`
-  distinguishes queued and running jobs. Validate the shape against the selected
-  server and keep only counts. Add finished and error alerts later if the event
-  stream can identify the jobs the user wants to watch. [ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
+- **ComfyUI.** A read-only loopback watcher uses `GET /queue` to distinguish
+  queued and running jobs and keeps only counts. The prism supports Working,
+  queued count, and Offline. Verify the shape against the user's running
+  server. Finished and error alerts need a way to identify the jobs the user
+  wants to watch. [ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
 - **LM Studio Bionic.** Start with local-server availability, using the
   OpenAI-compatible `GET /v1/models` and discarding model names. That API only
   establishes server reachability. Add Working or Finished once a supported
   Bionic activity feed can report runs from the desktop application.
   [LM Studio models endpoint](https://lmstudio.ai/docs/developer/openai-compat/models)
 
-Both are roadmap items. Confirm the configured local endpoints and verify
-reachability and recovery without submitting jobs or starting an inference run.
+Confirm the configured local endpoints and verify reachability and recovery
+using read-only requests.
 
 ## Reuse and attribution
 

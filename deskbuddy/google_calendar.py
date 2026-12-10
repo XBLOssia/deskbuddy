@@ -69,15 +69,18 @@ def read_connection(path):
         raise ValueError("Connection file is too large.")
     payload = json.loads(protect_connection(base64.b64decode(json.loads(raw)["protected"], validate=True), decrypt=True))
     ids, credentials = payload["calendars"], payload["credentials"]
-    if not isinstance(ids, list) or any(not isinstance(key, str) or not key for key in ids):
+    keep_after_end = payload.get("keep_after_end", [])
+    if not all(isinstance(keys, list) and all(isinstance(key, str) and key for key in keys)
+               for keys in (ids, keep_after_end)):
         raise ValueError("Invalid calendar selection.")
     if not isinstance(credentials, dict) or not credentials.get("refresh_token"):
         raise ValueError("Invalid calendar connection.")
-    return credentials, tuple(dict.fromkeys(ids))
+    return credentials, tuple(dict.fromkeys(ids)), frozenset(keep_after_end)
 
 
-def save_connection(path, credentials, calendars):
-    data = json.dumps({"credentials": credentials, "calendars": calendars}).encode("utf-8")
+def save_connection(path, credentials, calendars, keep_after_end):
+    data = json.dumps({"credentials": credentials, "calendars": calendars,
+                       "keep_after_end": sorted(keep_after_end)}).encode("utf-8")
     write_json(path, {"protected": base64.b64encode(protect_connection(data)).decode("ascii")})
 
 
@@ -124,6 +127,19 @@ class CalendarEvent:
     key: str
     title: str
     start: datetime
+    end: datetime | None = None
+    calendars: frozenset[str] = frozenset()
+
+
+def event_time(stamp):
+    if isinstance(stamp, str):
+        try:
+            value = datetime.fromisoformat(stamp.removesuffix("Z") + "+00:00" if stamp.endswith("Z") else stamp)
+            if value.tzinfo is not None:
+                return value
+        except ValueError:
+            pass
+    return None
 
 
 def pages(session, resource, **params):
@@ -159,28 +175,34 @@ def upcoming_events(session, calendars, now):
         try:
             entries = tuple(pages(session, resource, timeMin=recent.isoformat(), timeMax=horizon.isoformat(),
                                   timeZone="UTC", singleEvents="true", showDeleted="false",
-                                  fields="nextPageToken,items(id,iCalUID,summary,start(dateTime),status)"))
+                                  fields="nextPageToken,items(id,iCalUID,summary,start(dateTime),end(dateTime),"
+                                         "endTimeUnspecified,status)"))
         except CalendarHTTPError as exc:
             if exc.status not in (404, 410):
                 raise
             unavailable += 1
             continue
         for item in entries:
-            stamp = item.get("start", {}).get("dateTime")
-            if not stamp or item.get("status") == "cancelled":
+            start = event_time(item.get("start", {}).get("dateTime"))
+            if start is None or start >= horizon or item.get("status") == "cancelled":
                 continue
-            try:
-                start = datetime.fromisoformat(stamp[:-1] + "+00:00" if stamp.endswith("Z") else stamp)
-            except ValueError:
-                continue
-            if start.tzinfo is None or not recent <= start < horizon:
+            end = None if item.get("endTimeUnspecified") else event_time(item.get("end", {}).get("dateTime"))
+            if end is not None and end < start:
+                end = None
+            if start < recent and (end is None or end <= recent):
                 continue
             uid = item.get("iCalUID") or f"{calendar}/{item['id']}"
             # Shared meetings keep their iCalUID across calendars. Recurring
             # occurrences sharing that UID still have distinct start times.
             key = hashlib.sha256(f"{uid}\n{start.timestamp()}".encode("utf-8")).hexdigest()
             title = " ".join((item.get("summary") or "Calendar event").split())[:180]
-            result.setdefault(key, CalendarEvent(key, title or "Calendar event", start))
+            previous = result.get(key)
+            calendars_for_event = frozenset((calendar,))
+            if previous:
+                calendars_for_event |= previous.calendars
+                end = max((value for value in (previous.end, end) if value is not None), default=None)
+                title = previous.title
+            result[key] = CalendarEvent(key, title or "Calendar event", start, end, calendars_for_event)
     return tuple(sorted(result.values(), key=lambda event: (event.start, event.title))), unavailable
 
 
@@ -201,6 +223,7 @@ class GoogleCalendarSync:
         self.path = path
         self.credentials = None
         self.selected = ()
+        self.keep_after_end = frozenset()
         self.calendars = {}
         self.events = ()
         self.status = "Disconnected"
@@ -212,7 +235,7 @@ class GoogleCalendarSync:
         self.delivered = {}
         self.unreadable = False
         try:
-            self.credentials, self.selected = read_connection(path)
+            self.credentials, self.selected, self.keep_after_end = read_connection(path)
         except FileNotFoundError:
             return
         except (OSError, ValueError, TypeError, KeyError):
@@ -259,23 +282,26 @@ class GoogleCalendarSync:
         self.calendars = calendars
         self.status = "Connected" if self.selected else "Connected · select calendars"
 
-    def select(self, calendars):
+    def select(self, calendars, *, keep_after_end=None):
         if self.busy or self.credentials is None:
             return
+        old_selection = self.selected
         selection = tuple(key for key in self.calendars if key in calendars)
-        if selection == self.selected:
+        self._save(self.credentials, selection, keep_after_end=keep_after_end)
+        if selection == old_selection:
             return
-        self._save(self.credentials, selection)
         self.events = ()
         self.last_sync = None
         self.enabled_at = datetime.now(timezone.utc)
         self.next_poll = 0.0
         self.status = "Connected" if selection else "Connected · select calendars"
 
-    def _save(self, credentials, calendars):
-        if credentials != self.credentials or calendars != self.selected:
-            save_connection(self.path, credentials, calendars)
+    def _save(self, credentials, calendars, *, keep_after_end=None):
+        keep_after_end = self.keep_after_end if keep_after_end is None else frozenset(keep_after_end)
+        if credentials != self.credentials or calendars != self.selected or keep_after_end != self.keep_after_end:
+            save_connection(self.path, credentials, calendars, keep_after_end)
         self.credentials, self.selected = credentials, calendars
+        self.keep_after_end = keep_after_end
 
     def sync_now(self):
         if self.busy or not self.selected:
@@ -287,6 +313,7 @@ class GoogleCalendarSync:
         credentials, (events, unavailable) = result
         self._save(credentials, self.selected)
         self.events = events
+        self.delivered.update((event.key, event) for event in events if event.key in self.delivered)
         self.last_sync = time.monotonic()
         synced = len(self.selected) - unavailable
         self.status = f"Synced {synced} calendar{'s' if synced != 1 else ''}"
@@ -299,12 +326,16 @@ class GoogleCalendarSync:
         self.path.unlink(missing_ok=True)
         self.credentials = None
         self.selected = ()
+        self.keep_after_end = frozenset()
         self.calendars = {}
         self.events = ()
         self.delivered.clear()
         self.last_sync = None
         self.unreadable = False
         self.status = "Disconnected"
+
+    def notice_ended(self, event, now):
+        return event.end is not None and event.end <= now and not self.keep_after_end & event.calendars
 
     def tick(self, now=None):
         try:
@@ -328,7 +359,9 @@ class GoogleCalendarSync:
             return ()
         now = datetime.now(timezone.utc) if now is None else now
         recent = max(self.enabled_at, now - START_GRACE)
-        self.delivered = {key: start for key, start in self.delivered.items() if start >= now - timedelta(days=1)}
-        due = tuple(event for event in self.events if recent <= event.start <= now and event.key not in self.delivered)
-        self.delivered.update((event.key, event.start) for event in due)
+        cutoff = now - timedelta(days=1)
+        self.delivered = {key: event for key, event in self.delivered.items() if (event.end or event.start) >= cutoff}
+        due = tuple(event for event in self.events if recent <= event.start <= now
+                    and event.key not in self.delivered and not self.notice_ended(event, now))
+        self.delivered.update((event.key, event) for event in due)
         return due

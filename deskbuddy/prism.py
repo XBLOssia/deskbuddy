@@ -9,11 +9,12 @@ import threading
 import time
 from pathlib import Path
 
-from .connectivity import CONNECTION_STATES
+from .connectivity import COMFYUI_OFFLINE, CONNECTION_STATES, SERVICE_OFFLINE
 from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
 from .system_load import LOAD_MASK
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
+COMFYUI_STATES = {"COMFYUI WORKING", "COMFYUI QUEUED", COMFYUI_OFFLINE}
 NAME_STATES = {"NAME TEST", "NAME ALERT"}
 CALENDAR_STATES = {"CALENDAR TEST", "CALENDAR EVENT"}
 OUT_WORK_FALLBACK = {"WORKING / USAGE OUT": "CODEX OUT OF USAGE", "WORKING / OUT TEST": "USAGE OUT TEST"}
@@ -24,8 +25,9 @@ LOW_WORK_FALLBACK = {"WORKING / USAGE LOW": "CODEX WORKING", "WORKING / LOW TEST
 LOW_USAGE_STATES = {"CODEX NEAR LIMIT", "USAGE LOW TEST"} | LOW_WORK_FALLBACK.keys()
 USAGE_STATES = USAGE_MOTION_STATES | LOW_USAGE_STATES
 STATES = ({"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"}
-          | CODEX_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES | CONNECTION_STATES)
+          | CODEX_STATES | COMFYUI_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES | CONNECTION_STATES)
 MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
+MAX_QUEUED_JOBS = 100
 LINK_INTERVAL_SECONDS = 5
 
 def display_state(model, attention=None):
@@ -60,6 +62,8 @@ def display_state(model, attention=None):
         return "CODEX WORKING"
     if working:
         return "WORKING TEST"
+    if not model.timer.running and model.comfyui_work:
+        return "COMFYUI WORKING" if model.comfyui.running else "COMFYUI QUEUED"
     if not model.timer.running and any(s.status == "interrupted" and not s.simulated for s in model.sessions.values()):
         return "CODEX INTERRUPTED"
     if usage and usage.level == "near":
@@ -109,6 +113,8 @@ class PrismLink:
         self.countdown_supported = None
         self.load_flags = 0
         self.load_supported = None
+        self.queued_jobs = 0
+        self.comfyui_supported = None
         self.armed_countdown = None
         self.finished_countdown = None
         # None retains compatibility with firmware that only understands V2.
@@ -122,6 +128,7 @@ class PrismLink:
         self.idle_sleep_supported = None
         self.clock_config = None
         self.clock_supported = None
+        self.clock_modes_supported = None
         self.clock_installed = None
         self.clock_status = ""
         self.next_clock_sync = 0.0
@@ -139,18 +146,22 @@ class PrismLink:
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
-    def set_snapshot(self, snapshot, *, countdown=None, load_flags=0):
+    def set_snapshot(self, snapshot, *, countdown=None, load_flags=0, queued_jobs=0):
         if snapshot[0] not in STATES or type(load_flags) is not int or not 0 <= load_flags <= LOAD_MASK:
+            return
+        if type(queued_jobs) is not int or not 0 <= queued_jobs <= MAX_QUEUED_JOBS:
             return
         snapshot = tuple(snapshot)
         if len(snapshot) in (4, 5):
             snapshot += (0,) * (6 - len(snapshot))
         with self.lock:
-            changed = snapshot != self.snapshot or countdown != self.countdown or load_flags != self.load_flags
+            changed = (snapshot != self.snapshot or countdown != self.countdown or
+                       load_flags != self.load_flags or queued_jobs != self.queued_jobs)
             if changed:
                 self.snapshot = snapshot
                 self.countdown = countdown
                 self.load_flags = load_flags
+                self.queued_jobs = queued_jobs
         if changed:
             self.wake.set()
 
@@ -227,19 +238,20 @@ class PrismLink:
         if changed:
             self.wake.set()
 
-    def set_idle_clock(self, minutes=0, payload=None):
+    def set_idle_clock(self, minutes=0, payload=None, *, placement="idle", transparent=False):
         if (type(minutes) is not int or not 0 <= minutes <= MAX_IDLE_SLEEP_MINUTES or
                 (payload is None) != (minutes == 0)):
             raise ValueError("Invalid prism clock settings.")
+        mode = {"idle": 0, "main": 1, "overlay": 3 if transparent else 2}[placement]
         with self.lock:
-            old, self.clock_config = self.clock_config, (minutes, payload)
+            old, self.clock_config = self.clock_config, (minutes, payload, mode)
         if old != self.clock_config:
             self.wake.set()
 
     def sync_idle_clock(self, config):
         if config is None:
             return
-        minutes, payload = config
+        minutes, payload, mode = config
         try:
             if self.clock_supported is None:
                 caps = self.exchange(f"{self.key}\tCLOCK CAPS\n")
@@ -249,6 +261,12 @@ class PrismLink:
             if not self.clock_supported:
                 self.clock_status = "Idle clock requires newer prism firmware." if payload else ""
                 return
+            if mode and self.clock_modes_supported is None:
+                response = self.exchange(f"{self.key}\tCLOCK MODES\n")
+                if response not in (b"OK MODES", b"ERR"):
+                    raise OSError("Unexpected clock placement response.")
+                self.clock_modes_supported = response == b"OK MODES"
+            unsupported = mode and not self.clock_modes_supported
             if payload is None:
                 if self.clock_installed != config and self.exchange(f"{self.key}\tCLOCK OFF\n") != b"OK CLOCK":
                     raise OSError("Could not turn off the prism clock.")
@@ -263,11 +281,12 @@ class PrismLink:
             if changed or time.monotonic() >= self.next_clock_sync:
                 now = datetime.now().astimezone()
                 wall = int(now.timestamp()+now.utcoffset().total_seconds())
-                if self.exchange(f"{self.key}\tCLOCK TIME\t{wall}\t{minutes}\n") != b"OK CLOCK":
+                suffix = f"\t{mode}" if mode and not unsupported else ""
+                if self.exchange(f"{self.key}\tCLOCK TIME\t{wall}\t{minutes}{suffix}\n") != b"OK CLOCK":
                     raise OSError("The prism needs the clock artwork again.")
                 self.next_clock_sync = time.monotonic()+30
             self.clock_installed = config
-            self.clock_status = ""
+            self.clock_status = "Clock placement requires newer firmware. Using the idle clock." if unsupported else ""
         except OSError:
             self.clock_installed = None
             self.clock_status = "Waiting to sync idle clock…" if payload else ""
@@ -315,8 +334,20 @@ class PrismLink:
                     idle_minutes = self.idle_sleep_minutes
                     countdown, armed = self.countdown, self.armed_countdown
                     load_flags = self.load_flags
+                    queued_jobs = self.queued_jobs
                     timer_pulses = self.alert_pulses
                     idle_clock = self.clock_config
+                if queued_jobs or state in COMFYUI_STATES:
+                    if self.comfyui_supported is None:
+                        cap = self.exchange(f"{self.key}\tCAPS COMFY\n") if supports_count else b"ERR"
+                        if cap not in (b"OK V12", b"ERR"):
+                            raise OSError("unexpected prism ComfyUI capability response")
+                        self.comfyui_supported = cap == b"OK V12"
+                        if self.comfyui_supported:
+                            self.status_loop_supported = self.load_supported = self.countdown_supported = True
+                            self.idle_sleep_supported = supports_badge = supports_sleep = True
+                    if not self.comfyui_supported and state in COMFYUI_STATES:
+                        state = SERVICE_OFFLINE if state == COMFYUI_OFFLINE else "WORKING TEST"
                 if motion_enabled and self.status_loop_supported is None:
                     cap = self.exchange(f"{self.key}\tCAPS LOOP\n") if supports_count else b"ERR"
                     if cap not in (b"OK V11", b"ERR"):
@@ -434,7 +465,8 @@ class PrismLink:
                 if supports_count or pulses or display_mode is not None:
                     level, slot = schedule if schedule is not None else ('N', 'none')
                     mode = display_mode or 'keep'
-                    version = ('V11' if self.status_loop_supported else 'V10' if self.load_supported else 'V9' if self.countdown_supported
+                    version = ('V12' if self.comfyui_supported else 'V11' if self.status_loop_supported
+                               else 'V10' if self.load_supported else 'V9' if self.countdown_supported
                                else 'V8' if supports_sleep else 'V7' if supports_badge
                                else 'V6' if supports_count else 'V5' if pulses else 'V4')
                     fields = f"{level}\t{slot}\t{mode}"
@@ -443,8 +475,8 @@ class PrismLink:
                     if supports_badge:
                         fields += f"\t{parked}"
                     if supports_sleep:
-                        # Older V8 firmware starts its timer even with an idle badge.
-                        fields += f"\t{0 if pending else idle_minutes}"
+                        # Preserve the full queue on the wire. Only foreground notices inhibit sleep.
+                        fields += f"\t{0 if pending > parked else idle_minutes}"
                     if self.countdown_supported:
                         if countdown:
                             run, deadline, duration = countdown
@@ -456,6 +488,8 @@ class PrismLink:
                         fields += f"\t{load_flags}"
                     if self.status_loop_supported:
                         fields += f"\t{int(motion_enabled)}"
+                    if self.comfyui_supported:
+                        fields += f"\t{queued_jobs}"
                 elif schedule is None:
                     version, fields = 'V2', ''
                 else:
@@ -481,9 +515,11 @@ class PrismLink:
                 supports_sleep = None
                 self.idle_sleep_supported = None
                 self.clock_supported = None
+                self.clock_modes_supported = None
                 self.clock_installed = None
                 self.countdown_supported = None
                 self.load_supported = None
+                self.comfyui_supported = None
                 self.status_loop_supported = None
                 self.name_label_supported = None
                 self.input_label_supported = None

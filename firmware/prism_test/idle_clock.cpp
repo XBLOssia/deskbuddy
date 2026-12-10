@@ -125,6 +125,7 @@ void IdleClock::cancelUpload() {
 }
 
 void IdleClock::disable() {
+  placement = Idle;
   free(artwork);
   artwork = nullptr;
   epoch = 0;
@@ -132,19 +133,48 @@ void IdleClock::disable() {
   redraw();
 }
 
-bool IdleClock::sync(time_t localEpoch, uint16_t delay) {
+bool IdleClock::sync(time_t localEpoch, uint16_t delay, Placement mode) {
   if (!artwork || !delay || delay > 1440 || localEpoch < 1577836800 || localEpoch > 4102444800LL) return false;
   epoch = localEpoch;
+  if (placement != mode) redraw();
+  placement = mode;
   syncedAt = esp_timer_get_time();
   delayMinutes = delay;
   return true;
 }
 
-bool IdleClock::draw(bool offline, bool motion) {
+void IdleClock::drawOverlay(lgfx::LGFXBase &target, int x, int y) {
+  const auto large = reinterpret_cast<const uint16_t *>(artwork+Header)+BackgroundPixels;
+  const auto now = timeNow();
+  tm wall{};
+  gmtime_r(&now, &wall);
+  char text[9];
+  snprintf(text, sizeof(text), "%02d:%02d:%02d", wall.tm_hour, wall.tm_min, wall.tm_sec);
+  const bool backed = placement == Overlay;
+  if (backed) target.fillRect(x-2,y-1,artwork[3] ? 116 : 91,33,Background);
+  for (int i=0; i<(artwork[3] ? 8 : 5); ++i) {
+    const int digit = text[i] == ':' ? 10 : text[i]-'0';
+    const int w = digit == 10 ? LargeColon : LargeW;
+    const int step = i<5 ? 2 : 4;
+    const auto tile = large + digit*LargeW*LargeH;
+    for (int dy=0; dy<LargeH/step; ++dy) {
+      for (int dx=0; dx<w/step; ++dx) {
+        const uint16_t color = tile[dy*step*w+dx*step];
+        if (color!=Background) target.drawPixel(x+dx,y+dy+(i<5?0:15),color);
+      }
+    }
+    x += w/step;
+  }
+}
+
+bool IdleClock::draw(bool offline, bool motion, bool &updated) {
+  updated = false;
   if (!available()) return false;
   if (!sprite.getBuffer()) {
     sprite.setPsram(true);
     sprite.setColorDepth(16);
+    // Uploaded uint16_t pixels are native RGB565; pushImage defaults to display byte order.
+    sprite.setSwapBytes(true);
     if (!sprite.createSprite(Size, Size)) return false;
     redraw();
   }
@@ -197,6 +227,7 @@ bool IdleClock::draw(bool offline, bool motion) {
   sprite.pushImage(currentPose/10-PetW/2, (isAnalog ? 222 : 217)-PetH, PetW, PetH,
                    pets+frame*PetW*PetH, uint16_t(0xf81f));
   sprite.pushSprite(0, 0);
+  updated = true;
   drawnTime = tick;
   lastPose = currentPose;
   lastOffline = offline;

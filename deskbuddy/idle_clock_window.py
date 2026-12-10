@@ -19,8 +19,20 @@ def open_idle_clock_window(parent, model, pet, save):
     delay = tk.StringVar(master=window, value=str(model.prism_idle_minutes))
     seconds = tk.BooleanVar(master=window, value=model.idle_clock.seconds)
     offline = tk.BooleanVar(master=window)
-    ttk.Radiobutton(content, text="Show clock", variable=sleep, value=False).grid(row=0, column=0, sticky="w")
-    ttk.Radiobutton(content, text="Screen off", variable=sleep, value=True).grid(row=1, column=0, sticky="w")
+    placement = tk.StringVar(window, model.idle_clock.placement)
+    clear = tk.BooleanVar(window, model.idle_clock.transparent)
+    activity = tk.StringVar(window, "Working")
+    modes = ttk.LabelFrame(content, text="Clock placement", padding=5)
+    modes.grid(row=0, column=0, sticky="ew")
+    for value, title in (("idle", "After idle delay"), ("main", "Clock as main view"),
+                         ("overlay", "Clock over status icon (Symbol view)")):
+        ttk.Radiobutton(modes, text=title, variable=placement, value=value).pack(anchor="w")
+    transparent = ttk.Checkbutton(modes, text="Transparent clock background", variable=clear)
+    transparent.pack(anchor="w")
+    idle = ttk.LabelFrame(content, text="After idle delay", padding=5)
+    idle.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+    ttk.Radiobutton(idle, text="Show clock", variable=sleep, value=False).pack(side="left")
+    ttk.Radiobutton(idle, text="Screen off", variable=sleep, value=True).pack(side="left")
     ttk.Label(content, text="Idle delay in minutes").grid(row=2, column=0, sticky="w", pady=(8, 0))
     ttk.Entry(content, textvariable=delay, width=7).grid(row=3, column=0, sticky="w")
 
@@ -47,6 +59,10 @@ def open_idle_clock_window(parent, model, pet, save):
     picture = canvas.create_image(0, 0, anchor="nw")
     offline_toggle = ttk.Checkbutton(preview_panel, text="Preview Offline indicator", variable=offline)
     offline_toggle.pack(anchor="w", pady=(5, 0))
+    examples = ttk.LabelFrame(preview_panel, text="Preview activity", padding=5)
+    examples.pack(fill="x", pady=5)
+    for name in ("Idle", "Working", "Input needed"):
+        ttk.Radiobutton(examples, text=name, variable=activity, value=name).pack(anchor="w")
     detail = tk.StringVar(master=window)
     ttk.Label(content, textvariable=detail, wraplength=420).grid(row=15, column=0, columnspan=2, sticky="w", pady=(6, 0))
     buttons = ttk.Frame(content)
@@ -55,7 +71,7 @@ def open_idle_clock_window(parent, model, pet, save):
     def options():
         selected = {field: next(key for key, value in choices[field].items() if value == picker.get())
                     for field, picker in pickers.items()}
-        return ClockOptions(**selected, seconds=seconds.get())
+        return ClockOptions(**selected, seconds=seconds.get(), placement=placement.get(), transparent=clear.get())
 
     def apply():
         value = delay.get().strip()
@@ -78,13 +94,16 @@ def open_idle_clock_window(parent, model, pet, save):
     def refresh():
         nonlocal artwork, signature, preview_timer
         current = options()
-        off = sleep.get()
+        off = sleep.get() and current.placement == "idle"
+        transparent.state(("!disabled" if current.placement == "overlay" else "disabled",))
+        for radio in examples.winfo_children():
+            radio.state(("disabled" if current.placement == "idle" else "!disabled",))
         for field, picker in pickers.items():
             analog_only = field in ("hands", "legend", "date")
             active = field == "face" or analog_only == (current.face == "analog")
             picker.configure(state="readonly" if not off and active else "disabled")
-        for toggle in (seconds_toggle, offline_toggle):
-            toggle.state(("disabled" if off else "!disabled",))
+        seconds_toggle.state(("disabled" if off else "!disabled",))
+        offline_toggle.state(("disabled" if off or current.placement == "overlay" else "!disabled",))
         if not off:
             selected = pet()
             key = current, selected
@@ -95,8 +114,11 @@ def open_idle_clock_window(parent, model, pet, save):
                     artwork = ClockArtwork(current, selected), ImageTk
                     signature = key
                 clock, image_tk = artwork
-                canvas.photo = image_tk.PhotoImage(clock.preview(datetime.now(), offline=offline.get(),
-                                                                 motion=not model.reduced_motion), master=window)
+                kwargs = dict(offline=offline.get(), motion=not model.reduced_motion)
+                now = datetime.now()
+                picture_data = (clock.preview(now, **kwargs) if current.placement == "idle" else
+                                clock.sample(now, activity.get(), **kwargs))
+                canvas.photo = image_tk.PhotoImage(picture_data, master=window)
                 canvas.itemconfigure(picture, image=canvas.photo)
             except (ImportError, OSError, ValueError):
                 canvas.itemconfigure(picture, image="")

@@ -54,21 +54,49 @@ def open_calendar_window(parent, sync):
     ttk.Label(content, text="Calendars · Space toggles a selection").grid(row=2, column=0, sticky="w")
     calendar_picker = listbox(3, selectmode=tk.MULTIPLE)
     shown_calendars = ()
+    keep_after_end = set(sync.keep_after_end)
+
+    notice_settings = ttk.Frame(content)
+    notice_settings.grid(row=4, column=0, sticky="ew", pady=(8, 0))
+    notice_settings.columnconfigure(0, weight=1)
+    ttk.Label(notice_settings, text="Set notice behavior for").grid(row=0, column=0, sticky="w")
+    notice_calendar = ttk.Combobox(notice_settings, state="readonly")
+    notice_calendar.grid(row=1, column=0, sticky="ew", pady=(3, 4))
+    auto_dismiss = tk.BooleanVar(value=True)
+
+    def show_notice_setting(event=None):
+        index = notice_calendar.current()
+        auto_dismiss.set(index < 0 or shown_calendars[index][0] not in keep_after_end)
+
+    def change_notice_setting():
+        index = notice_calendar.current()
+        if index >= 0:
+            key = shown_calendars[index][0]
+            if auto_dismiss.get():
+                keep_after_end.discard(key)
+            else:
+                keep_after_end.add(key)
+
+    notice_calendar.bind("<<ComboboxSelected>>", show_notice_setting)
+    dismiss_toggle = ttk.Checkbutton(notice_settings, text="Auto-dismiss at event end",
+                                     variable=auto_dismiss, command=change_notice_setting)
+    dismiss_toggle.grid(row=2, column=0, sticky="w")
 
     def apply_calendars():
         try:
-            sync.select({shown_calendars[index][0] for index in calendar_picker.curselection()})
+            sync.select({shown_calendars[index][0] for index in calendar_picker.curselection()},
+                        keep_after_end=keep_after_end)
         except OSError:
-            sync.status = "Could not save the selected calendars."
+            sync.status = "Could not save calendar settings."
 
     actions = ttk.Frame(content)
-    actions.grid(row=4, column=0, sticky="w", pady=7)
+    actions.grid(row=5, column=0, sticky="w", pady=7)
     save_button = ttk.Button(actions, text="Save calendars", command=apply_calendars)
     save_button.pack(side="left")
     sync_button = ttk.Button(actions, text="Sync now", command=sync.sync_now)
     sync_button.pack(side="left", padx=(6, 0))
-    ttk.Label(content, text="Upcoming timed events · next 24 hours").grid(row=5, column=0, sticky="w", pady=(8, 0))
-    upcoming = listbox(6, selectmode=tk.SINGLE)
+    ttk.Label(content, text="Upcoming timed events · next 24 hours").grid(row=6, column=0, sticky="w", pady=(8, 0))
+    upcoming = listbox(7, selectmode=tk.SINGLE)
     shown_events = ()
     refresh_timer = None
 
@@ -82,15 +110,29 @@ def open_calendar_window(parent, sync):
         refresh_button.configure(state="normal" if ready else "disabled")
         save_button.configure(state="normal" if ready and sync.calendars else "disabled")
         sync_button.configure(state="normal" if ready and sync.selected else "disabled")
+        notice_calendar.configure(state="readonly" if ready and sync.calendars else "disabled")
+        dismiss_toggle.configure(state="normal" if ready and sync.calendars else "disabled")
+        if not connected:
+            keep_after_end.clear()
         choices = tuple(sorted(sync.calendars.items(), key=lambda pair: (pair[1].casefold(), pair[0])))
         if choices != shown_calendars:
+            index = notice_calendar.current()
+            previous_key = shown_calendars[index][0] if index >= 0 else None
             calendar_picker.delete(0, tk.END)
             names = Counter(title for _, title in choices)
-            for index, (key, title) in enumerate(choices):
-                calendar_picker.insert(tk.END, title if names[title] == 1 else f"{title} · {key}")
+            labels = tuple(title if names[title] == 1 else f"{title} · {key}" for key, title in choices)
+            for index, (key, _) in enumerate(choices):
+                calendar_picker.insert(tk.END, labels[index])
                 if key in sync.selected:
                     calendar_picker.selection_set(index)
             shown_calendars = choices
+            notice_calendar.configure(values=labels)
+            if choices:
+                notice_calendar.current(next((index for index, (key, _) in enumerate(choices)
+                                              if key == previous_key), 0))
+            else:
+                notice_calendar.set("")
+            show_notice_setting()
         events = tuple(event for event in sync.events if event.start >= datetime.now(timezone.utc))
         if events != shown_events:
             upcoming.delete(0, tk.END)
@@ -103,7 +145,7 @@ def open_calendar_window(parent, sync):
         window.after_cancel(refresh_timer)
         window.destroy()
 
-    ttk.Button(content, text="Close", command=close).grid(row=7, column=0, sticky="e", pady=(10, 0))
+    ttk.Button(content, text="Close", command=close).grid(row=8, column=0, sticky="e", pady=(10, 0))
     window.protocol("WM_DELETE_WINDOW", close)
     sync.refresh_calendars()
     update()

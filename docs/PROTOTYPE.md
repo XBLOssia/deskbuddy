@@ -10,6 +10,8 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 
 ## What works now
 
+- Overview keeps the pet, timer, and alerts together. The timer expands when started and collapses after reset. Short windows place the alert controls below the pet and timer. **F6** opens the alert queue without scrolling.
+- **Pet & Display** contains pet and prism appearance settings with a prism preview. **Sources** shows each watcher's scope and current status. Choose **Configure…** on its row to change it. Select the **Prism** connection button on Overview for pairing and firmware. **View → Diagnostics** contains test signals.
 - Diogenes V2 artwork with two-pose character loops and three-pose motifs inside fixed symbol tiles.
 - A pet selector with local import and deletion; the selected pet appears in both windows and persists across restarts. See [pet instructions](PETS.md).
 - Optional exported Codex pet PNG artwork via `--pet-sheet`; `--default-buddy` restores the original robot. See [pet integration](PETS.md).
@@ -23,7 +25,7 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 - Keyboard shortcuts while either app window is focused: F1 tests a name alert; F2 shows working; F3 requests approval; F4 shows a ready reply.
 - Local timer and motion-setting persistence. Saved state stays next to the application in `.local/state.json`.
 
-Try **Question** for **Coding** and **Approval** for **Writing**. Open
+In **View → Diagnostics**, try **Question** for **Coding** and **Approval** for **Writing**. Open
 **Alert queue** with **F6** or the button in either companion window. Select
 one entry and use **Resolve test input** to resume just that simulated session.
 **Acknowledge notice** hides the notice. The waiting test request stays in
@@ -44,11 +46,13 @@ the connection returns.
 
 Finished replies get 15 seconds in the foreground from arrival. The newest
 reply takes precedence if several arrive close together. After that window an
-unread reply appears in the green square at the upper right of the buddy and
-prism views. Two or more replies show a count. Clicking the square in either
+unread reply appears as a small green envelope at the upper right of the buddy and
+prism views. The envelope indicates one or more unread replies. Clicking it in either
 companion window opens Alert queue with a badged reply selected. Use the
 same queue to review replies while another notice is on screen.
 **F5** acknowledges the foreground notice.
+**Dismiss all** clears pending and badged notices in one click. Live requests
+for input stay visible until resolved in Codex.
 
 ## Real and simulated inputs
 
@@ -77,10 +81,14 @@ repository or in its ignored `.local` folder. For a personal account, use an
 external consent screen with your account added as a test user if the app is
 in testing. See the [Google Calendar Python quickstart](https://developers.google.com/workspace/calendar/api/quickstart/python).
 
-In Desk Buddy, open **View → Google Calendar…**, choose **Connect…**, and
+In Desk Buddy, open **Sources → Google Calendar → Configure…**, choose **Connect…**, and
 select that JSON file. Sign in and grant both read-only permissions in your
 browser. Pick one or more calendars with **Space** or a click on each row, then
-choose **Save calendars**. The window lists upcoming timed events and can
+choose **Save calendars**. To keep a notice past the event’s end, choose its
+calendar under **Set notice behavior for**, turn off **Auto-dismiss at event
+end**, and save. When the same event appears on several watched calendars,
+turning auto-dismiss off for any of them keeps the notice until you clear it.
+The window lists upcoming timed events and can
 refresh the calendar picker or sync immediately.
 
 Desk Buddy queries events from the saved selection once a minute. A timed
@@ -106,7 +114,7 @@ Download `vosk-model-small-en-us-0.15` from the [Vosk model list](https://alphac
 Extract it into `.local` so the model file is at
 `.local/vosk-model-small-en-us-0.15/am/final.mdl`.
 
-Open **View → Name alerts…**, enter a name or short phrase, and select an input.
+Open **Sources → Name alerts → Configure…**, enter a name or short phrase, and select an input.
 **Start listening** opens the microphone for the current run. Both companion
 views show its status. **Pause** releases the input. The app starts with the
 microphone off every time. The name, decoys and tuning are saved locally in
@@ -129,7 +137,7 @@ Direct meeting and headphone audio capture is a separate roadmap item.
 
 ### Local Codex pilot
 
-In **View → Codex activity…**, choose **One thread**, **One project**, **Windows
+In **Sources → Codex → Configure…**, choose **One thread**, **One project**, **Windows
 profile**, or **Off**. In **One thread**, type a name and press **Down** to open
 the filtered list of recent local conversations. The picker uses saved Codex
 thread names when available. You can also paste a `codex://threads/…` link
@@ -190,10 +198,10 @@ arrive as part of the normal reply. Firmware with live input support shows
 When Codex marks a watched local Desktop reply read, Desk Buddy removes the
 matching finished notice and updates the green badge. For chats with turn
 receipts, Desk Buddy matches the published turn ID. For older local chats,
-it clears a thread's replies when the Desktop unread flag goes away. If an
-opening happened between checks, Desk Buddy briefly waits for an unread flag
-to appear in the current local profile before clearing that reply. The Alert
-queue can also dismiss notices manually.
+it clears a chat's replies when its unread flag clears across the local lists.
+A reply in a chat that stays open may never be marked unread. Desk Buddy
+briefly waits for an unread flag to appear before clearing such a reply. The
+Alert queue can also dismiss notices manually.
 
 Windows hardware verification observed `CODEX WORKING` during a local Desktop
 turn and `CODEX READY` with one pending alert after the reply.
@@ -256,6 +264,20 @@ under an alert. A timer and unread counts remain active through connection loss.
 Use **Cycle connection test** to step through the internet and Codex icons, then
 return to live status. **Clear test signals** also ends the simulation.
 
+### ComfyUI watcher
+
+Open **Sources → ComfyUI → Configure…** and enter the port shown by your local
+ComfyUI instance. The dialog suggests 8000, and standalone installations
+often use 8188. Enter 0 to disable the watcher. The port choice persists.
+
+Desk Buddy reads the loopback queue every three seconds and keeps only the
+running and pending counts. With compatible firmware, the prism displays
+**COMFYUI WORKING**, **COMFYUI QUEUED**, or **COMFYUI OFFLINE**. The upper-left
+**Q** badge counts queued jobs separately from alerts and clears when the
+queue empties or the server goes offline. Foreground alerts keep their
+priority, and live Codex work and running timers take priority over ComfyUI.
+[ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
+
 ### CPU and GPU load indicators
 
 The Windows host samples system performance counters every two seconds. A steady
@@ -308,7 +330,7 @@ available later. Install the WebSocket dependency once for source launches.
 python -m pip install --target .local/approval-tools websockets==16.0
 ```
 
-The connection uses the local Codex CLI on PATH. Open **View → Codex activity…**
+The connection uses the local Codex CLI on PATH. Open **Sources → Codex → Configure…**
 to check its status. Desk Buddy reads the status of loaded chats in the active
 watch scope. It shows one **Input needed** notice per chat while an approval
 is pending. Resolving the approval in Codex clears the notice.
@@ -337,7 +359,7 @@ The override is scoped to the launch environment.
 ## Wireless prism firmware updates
 
 Install the update-capable prism firmware over USB once. With the prism paired
-and its data cable connected, open **View → Prism firmware…**, enter the USB
+and its data cable connected, open **Overview → Prism → Prism firmware…**, enter the USB
 port, and click **Enable over USB**. The app saves a separate per-prism update
 key beside its local settings.
 
@@ -349,9 +371,20 @@ See the [firmware build instructions](../firmware/prism_test/README.md#build-and
 
 ## Hardware direction
 
-Open **View → Prism idle display…** to choose **Show clock** or **Screen off**
-after 1 to 1,440 idle minutes. The default delay is five minutes. A timer,
-active work, or a pending notice takes over the display. The brightness schedule
+Open **Pet & Display → Clock placement & idle display…** to pick a clock placement.
+**After idle delay** keeps the existing idle clock behavior. **Clock as main view**
+shows the selected digital or analog face during ordinary activity. **Clock over
+status icon** adds digital time in the upper left when the prism view is set to
+**Symbol**. Choose **Transparent clock background** to show the motif behind
+the digits. The default is a dark backing. Both placements yield to foreground
+alerts and return when the alert clears. The overlay moves below a ComfyUI
+queue count when needed. Try Working, Idle and Input needed in the settings preview.
+
+For the idle timeout, choose **Show clock** or **Screen off**
+after 1 to 1,440 idle minutes. The default delay is five minutes. Parked Finished
+replies stay in the queue while the prism follows its idle setting. The idle clock
+shows the green envelope. Reading a parked reply leaves the idle delay running.
+A new foreground alert wakes the prism at its configured brightness. The brightness schedule
 also applies to the clock.
 
 The live settings preview shows the selected pet, with a slow hop even when
@@ -390,7 +423,7 @@ The smoke check renders both windows using temporary state and exits. It does no
 
 Automated checks cover timer pause/resume, overdue recovery, count-up, persistence, stale/duplicate simulated turn events, two-session independence, alert ordering, acknowledgement isolation, invalid durations and saved-state validation. Windows UI checks covered the main layout at 250% display scaling, a real ten-second countdown, overlapping name/input/timer alerts, acknowledgement from both windows, and F1 from the floating view.
 
-The main window switches to one column at narrow widths. Use **View** (**Alt+V**) to jump to the timer, alerts, buddy and prism controls, or test signals. **F11** maximizes or restores either companion window. The main and floating windows, brightness schedule and USB setup can scroll with the mouse wheel, scrollbar clicks, or **Page Up/Down**. **Tab** and **Shift+Tab** scroll focused controls into view. On Windows, **Alt+Space** opens the system menu for keyboard window movement and sizing.
+The main window switches to one column at narrow widths. Use the top navigation for Overview, Alerts, Display, and Sources. Select **Prism** on Overview for device controls, or **View → Diagnostics** for test signals. **F11** maximizes or restores either companion window. The main and floating windows, brightness schedule and USB setup can scroll with the mouse wheel, scrollbar clicks, or **Page Up/Down**. **Tab** and **Shift+Tab** scroll focused controls into view. On Windows, **Alt+Space** opens the system menu for keyboard window movement and sizing.
 
 A live Windows check produced one timer alert after sleeping past the deadline.
 The same round verified prism power-cycle reconnect with the latest state,

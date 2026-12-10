@@ -64,7 +64,7 @@ def _indexed_thread_names(home, thread_ids):
     return names
 
 
-def recent_desktop_threads(codex_home=None):
+def recent_desktop_threads(codex_home=None, *, thread_id=None):
     """Return local picker labels and opaque IDs without opening rollouts."""
     try:
         home = _codex_home(codex_home)
@@ -72,10 +72,12 @@ def recent_desktop_threads(codex_home=None):
         if database is None:
             return []
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
-            rows = db.execute(
-                f"""SELECT id, title FROM threads WHERE {LOCAL_THREADS}
-                    ORDER BY updated_at DESC, id LIMIT 100""", DESKTOP_ORIGINS,
-            ).fetchall()
+            query = f"SELECT id, title FROM threads WHERE {LOCAL_THREADS}"
+            params = DESKTOP_ORIGINS
+            if thread_id is not None:
+                query += " AND id = ?"
+                params = (*params, thread_id)
+            rows = db.execute(query + " ORDER BY updated_at DESC, id LIMIT 100", params).fetchall()
     except (OSError, sqlite3.Error, ValueError):
         return []
     rows = [(thread_id, title if isinstance(title, str) else "") for thread_id, title in rows
@@ -178,7 +180,7 @@ def _terminal_in_tail(stream, size, session, turn, since):
 @dataclass(frozen=True)
 class _LegacyReadSample:
     profile: str
-    bucket: tuple[str, str]
+    buckets: frozenset[tuple[str, str]]
     first_read_at: float | None
 
 
@@ -336,29 +338,32 @@ class DesktopActivity:
         profile, buckets = self.desktop_unread_snapshot()
         if not profile or not buckets:
             return
-        single_bucket = next(iter(buckets)) if len(buckets) == 1 else None
+        sources = frozenset(buckets)
         now = time.monotonic()
         for session in sessions:
             samples = self.legacy_reads.setdefault(session, {})
             turns = self.completed_turns[session]
-            unread_in = [bucket for bucket, unread in buckets.items() if session in unread]
+            unread_in = frozenset(bucket for bucket, unread in buckets.items() if session in unread)
             for turn, has_reply in list(turns.items()):
                 if not has_reply:
                     continue
                 previous = samples.get(turn)
-                if previous and (previous.profile != profile or previous.bucket not in buckets):
+                if previous and previous.profile != profile:
                     continue
+                observed_unread = previous is not None and previous.first_read_at is None
                 if unread_in:
-                    if len(unread_in) == 1:
-                        samples[turn] = _LegacyReadSample(profile, unread_in[0], None)
+                    reported = previous.buckets | unread_in if observed_unread else unread_in
+                    samples[turn] = _LegacyReadSample(profile, reported, None)
                     continue
-                if previous is None and single_bucket is not None:
-                    # Opening a thread can clear its flag between polls. Give
-                    # newly recorded replies time for an unread flag to appear.
-                    samples[turn] = _LegacyReadSample(profile, single_bucket, now)
+                if observed_unread:
+                    if not previous.buckets <= sources:
+                        continue
+                elif previous is None or previous.buckets != sources:
+                    # A focused chat can receive a reply without ever setting an unread flag.
+                    # Give the unchanged profile and local flag sources time to mark it unread.
+                    samples[turn] = _LegacyReadSample(profile, sources, now)
                     continue
-                if previous is None or (previous.first_read_at is not None and
-                        (single_bucket is None or now - previous.first_read_at < LEGACY_READ_SETTLE_SECONDS)):
+                elif now - previous.first_read_at < LEGACY_READ_SETTLE_SECONDS:
                     continue
                 yield "ReplyRead", session, turn
                 del turns[turn]

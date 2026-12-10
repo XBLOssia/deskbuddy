@@ -58,8 +58,7 @@ On this PC the project's isolated Arduino configuration is at
 The display configuration is adapted from the MIT-licensed
 [joebentham/desk-buddy](https://github.com/joebentham/desk-buddy).
 
-After the first USB install, enable wireless updates from **View → Prism
-firmware…** while the paired prism is still on USB. Use the compiled application
+After the first USB install, enable wireless updates from **Overview → Prism → Prism firmware…** while the paired prism is still on USB. Use the compiled application
 `prism_test.ino.bin` for Wi-Fi updates. The updater uses its own secret enrolled
 over USB, authenticates each install with a fresh challenge, and verifies the
 image before selecting the inactive application slot for the next boot.
@@ -215,6 +214,11 @@ icons and keep the timer and unread badge visible. Loss of the desktop heartbeat
 uses the Wi-Fi icon with `OFFLINE`. An armed countdown still displays its own
 time and completion while the desktop is unreachable.
 
+`CAPS COMFY` → `OK V12` adds the ComfyUI state labels and appends the queue
+count to the V11 snapshot. The cyan **Q** badge in the upper left shows queued
+jobs independently of pending alerts. USB `QUEUEDRAW?` reports the count the
+display drew. The count uses 100 as the `99+` sentinel.
+
 `CAPS LOAD` → `OK V10` adds the CPU and GPU lights. V10 appends one digit to the
 V9 snapshot. Bits 1, 2 and 4 represent total CPU, one logical processor, and
 GPU load. `0` clears the lights. The prism draws the steady amber indicators
@@ -224,16 +228,15 @@ USB `INDICATORS?` reports the connection icon and load flags drawn by the
 display driver. When both CPU conditions apply, the total CPU light takes
 precedence and only its bit is reported as drawn.
 
-Finished replies move to a green square at the upper right after 15 seconds.
-The square shows a number for multiple unread finished replies. Acknowledge
-these from either companion window. Use USB `REPLIES?` to read the square's
-count during verification.
+Finished replies move to a small green envelope at the upper right after 15 seconds.
+The envelope indicates one or more unread Finished replies. Acknowledge them from
+either companion window. USB `REPLIES?` reports the parked reply count.
 
 The companion's **Prism sleep** setting turns the backlight off after the
-chosen number of idle minutes with an empty alert queue. An unchanged
-heartbeat keeps the link connected and leaves the idle timer running.
-Pending notices keep the prism awake. Clearing the last notice starts a full
-idle delay. On wake, the backlight uses the active manual or scheduled
+chosen number of idle minutes even with parked replies. With the idle clock
+selected, the envelope appears on the clock face. Heartbeats and read receipts
+for parked replies leave the idle timer running. Foreground alerts still wake
+the prism. On wake, the backlight uses the active manual or scheduled
 brightness. USB `SLEEP?` reports the delay currently sent to the prism,
 whether idle sleep is active, and the driven backlight level.
 
@@ -258,3 +261,5 @@ keeps those layers in PSRAM and calculates hands, time, and pet motion locally.
 USB `CLOCK?` reports visibility, disconnected status, analog mode, date
 position, hop frame, and the locally offset epoch for diagnostics.
 `CLOCKWAIT?` reports the configured delay, elapsed idle time, and display gates.
+`CLOCKPIXEL? x y` reads one RGB565 pixel from the visible clock canvas over USB.
+Both coordinates range from 0 through 239.

@@ -98,6 +98,8 @@ class Model:
         self.closed_codex_sessions: set[str] = set()
         self.seen_codex_turns: set[tuple[str, str]] = set()
         self.codex_usage = None
+        self.comfyui_port = 0
+        self.comfyui = None
         self.connection_issue = None
         self.usage_closed_working = False
         self.usage_recovering = False
@@ -138,6 +140,11 @@ class Model:
         if any(alert.key == key and not alert.dismissible for alert in self.alerts):
             return False
         return self._remove_alert(key)
+
+    def dismiss_all(self):
+        count = len(self.alerts)
+        self.alerts = [alert for alert in self.alerts if not alert.dismissible]
+        return count != len(self.alerts)
 
     def _remove_alert(self, key):
         count = len(self.alerts)
@@ -256,6 +263,10 @@ class Model:
             sum(a.kind == "reply" for a in self.alerts),
         )
 
+    @property
+    def comfyui_work(self):
+        return bool(self.comfyui and (self.comfyui.running or self.comfyui.queued))
+
     def mood(self, attention=None):
         current = (attention or self.attention()).foreground
         if current:
@@ -270,7 +281,7 @@ class Model:
             return "exhausted"
         if self.usage_recovering:
             return "recovery"
-        return "working" if working or self.timer.running else "idle"
+        return "working" if working or self.timer.running or self.comfyui_work else "idle"
 
     def status(self, attention=None):
         current = (attention or self.attention()).foreground
@@ -291,6 +302,8 @@ class Model:
             return "Working · simulated AI activity"
         if self.timer.running:
             return "Your timer is running"
+        if self.comfyui_work:
+            return "ComfyUI is working" if self.comfyui.running else "ComfyUI has queued jobs"
         if any(s.status == "interrupted" and not s.simulated for s in self.sessions.values()):
             return "Codex turn interrupted"
         return "Ready when you are"
@@ -364,7 +377,8 @@ class Model:
                 "alerts": [asdict(a) for a in self.alerts if a.kind == "timer" and not a.simulated],
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes,
-                "idle_clock": asdict(self.idle_clock)}
+                "idle_clock": asdict(self.idle_clock),
+                "comfyui_port": self.comfyui_port}
 
     @classmethod
     def restore(cls, data, clock=None, *, timer_clock=None):
@@ -424,6 +438,10 @@ class Model:
             raise ValueError("Invalid prism idle sleep settings")
         model.prism_idle_sleep, model.prism_idle_minutes = idle_sleep, idle_minutes
         model.idle_clock = ClockOptions.restore(data.get("idle_clock", {}))
+        port = data.get("comfyui_port", 0)
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("Invalid ComfyUI port")
+        model.comfyui_port = port
         model.tick()
         return model
 

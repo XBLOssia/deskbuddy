@@ -34,21 +34,25 @@ class ClockOptions:
     legend: str = "cardinal"
     date: str = "none"
     seconds: bool = False
+    placement: str = "idle"
+    transparent: bool = False
 
     @classmethod
     def restore(cls, data):
         if not isinstance(data, dict):
             raise ValueError("Invalid idle clock settings.")
         values = asdict(cls())
-        choices = {"face": ("digital", "analog"), "font": FONTS, "hands": HANDS, "legend": LEGENDS, "date": DATES}
+        choices = {"face": ("digital", "analog"), "font": FONTS, "hands": HANDS, "legend": LEGENDS,
+                   "date": DATES, "placement": ("idle", "main", "overlay")}
         for field, options in choices.items():
             value = data.get(field, values[field])
             if not isinstance(value, str) or value not in options:
                 raise ValueError("Invalid idle clock settings.")
             values[field] = value
-        values["seconds"] = data.get("seconds", False)
-        if type(values["seconds"]) is not bool:
-            raise ValueError("Invalid idle clock seconds setting.")
+        for field in ("seconds", "transparent"):
+            values[field] = data.get(field, False)
+            if type(values[field]) is not bool:
+                raise ValueError("Invalid clock setting.")
         return cls(**values)
 
 
@@ -254,6 +258,43 @@ class ClockArtwork:
                             PRIMARY if self.analog else SECONDARY, (0, 0, 0) if self.analog else BG)
         self.offline = offline_tile()
         self.pet = pet_tiles(pet_source, self.analog)
+
+    def overlay_tile(self, now):
+        image, _, _, _ = image_tools()
+        tile = image.new("RGBA", (116 if self.options.seconds else 91, 33),
+                         (0, 0, 0, 0) if self.options.transparent else BG)
+        x = 2
+        for i, char in enumerate(now.strftime("%H:%M:%S" if self.options.seconds else "%H:%M")):
+            src = self.large[GLYPHS.index(char)]
+            step = 2 if i < 5 else 4
+            for y in range(src.height//step):
+                for dx in range(src.width//step):
+                    color = src.getpixel((dx*step, y*step))
+                    if color != BG:
+                        tile.putpixel((x+dx, y+(1 if i < 5 else 16)), color + (255,))
+            x += src.width//step
+        return tile
+
+    def sample(self, now, activity, *, offline=False, motion=True):
+        """Preview the same clock placement over a sample prism state."""
+        image, draws, _, _ = image_tools()
+        overlay = self.options.placement == "overlay"
+        if activity == "Input needed" or overlay:
+            role = {"Input needed": "attention", "Idle": "idle", "Working": "working"}[activity]
+            screen = image.new("RGB", (SIZE, SIZE))
+            with image.open(asset_root() / "assets/pets/diogenes/symbols" / (role+".png")) as source:
+                icon = source.convert("RGBA").resize((208, 208), image.Resampling.NEAREST)
+            screen.paste(icon, (16, 0), icon)
+            if activity != "Input needed":
+                tile = self.overlay_tile(now)
+                screen.paste(tile, (15, 18), tile)
+        else:
+            screen = self.preview(now, offline=offline, motion=motion)
+        draw = draws.Draw(screen)
+        draw.text((5, 225), activity, font=clock_font("sans", 12), fill=PRIMARY)
+        draw.rectangle((212, 6, 235, 23), fill=(80, 225, 113), outline="#10251a", width=2)
+        draw.line(((214, 9), (224, 16), (233, 9)), fill="#10251a", width=2)
+        return screen
 
     def payload(self):
         header = b"IC"+bytes((self.analog, self.options.seconds, tuple(HANDS).index(self.options.hands),

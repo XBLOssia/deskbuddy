@@ -45,19 +45,69 @@ def verify_ui():
         root = tk.Tk()
         root.withdraw()
         app = App(root, Path(directory) / 'state.json')
+        root.geometry(f'{px(790)}x{px(400)}')
+        root.deiconify()
+        app.sources_nav.invoke()
+        root.update()
+        canvas = app.page.canvas
+        for control in app.source_buttons.values():
+            assert control.winfo_viewable()
+            assert canvas.winfo_rooty() <= control.winfo_rooty()
+            assert control.winfo_rooty() + control.winfo_height() <= canvas.winfo_rooty() + canvas.winfo_height()
+        origin = app.source_buttons['ComfyUI']
+        with patch('deskbuddy.app.simpledialog.askinteger', return_value=8188), patch(
+                'deskbuddy.app.ComfyUIMonitor') as monitor:
+            from deskbuddy.comfyui import QueueReport
+            monitor.return_value.snapshot = QueueReport(False)
+            origin.invoke()
+            assert app.source_labels['ComfyUI'][1].cget('text') == 'Offline'
+            monitor.return_value.snapshot = QueueReport(True, 1, 2)
+            app.render()
+            assert app.source_labels['ComfyUI'][1].cget('text') == '1 running · 2 queued'
+        with patch('deskbuddy.app.simpledialog.askinteger', return_value=0):
+            origin.invoke()
+        origin = app.source_buttons['Codex']
+        origin.focus_force()
+        root.update()
+        origin.invoke()
+        root.update()
+        window = app.source_windows['Codex']
+        window.destroy()
+        root.update()
+        assert root.focus_get() == origin
+        origin.event_generate('<KeyRelease-F6>')
+        root.update()
+        assert app.queue_window is not None and app.queue_window.winfo_viewable()
+        app.queue_window.destroy()
+        app.overview_nav.invoke()
+        app.prism_connection.invoke()
+        assert app.active_section == 'prism'
+        app.prism_back.invoke()
+        assert app.active_section == 'overview'
+        root.withdraw()
+        assert not app.clock_label.winfo_manager()
+        app.start_button.invoke()
+        assert app.model.timer.running and app.clock_label.winfo_manager() == 'grid'
+        assert app.start_button.cget('text') == 'Pause'
+        app.start_button.invoke()
+        assert not app.model.timer.running and app.start_button.cget('text') == 'Resume'
+        app.reset_button.invoke()
+        assert not app.clock_label.winfo_manager()
+        app.show_section('display')
         app.view_choice.set('Symbol')
         app.choose_view()
-        assert app.buddy.symbol_view and app.buddy._symbol_images
+        assert not app.buddy.symbol_view
+        assert app.display_buddy.symbol_view and app.display_buddy._symbol_images
         app.open_compact()
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'No internet connection'
-        for buddy in (app.buddy, app.compact_buddy):
+        for buddy in (app.display_buddy, app.compact_buddy):
             assert buddy.find_withtag('connection_icon')
         app.view_choice.set('Character')
         app.choose_view()
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'Codex unavailable'
-        for buddy in (app.buddy, app.compact_buddy):
+        for buddy in (app.display_buddy, app.compact_buddy):
             assert buddy.find_withtag('connection_icon')
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'Ready when you are'
@@ -66,7 +116,7 @@ def verify_ui():
         app.choose_view()
         for cpu, gpu in (("CPU", ""), ("CPU 1", ""), ("", "GPU"), ("CPU", "GPU"), ("", "")):
             app.cycle_load_test()
-            for buddy in (app.buddy, app.compact_buddy):
+            for buddy in (app.display_buddy, app.compact_buddy):
                 for tag, expected in (("cpu_load", cpu), ("gpu_load", gpu)):
                     texts = [buddy.itemcget(i, "text") for i in buddy.find_withtag(tag) if buddy.type(i) == "text"]
                     assert texts == ([expected] if expected else [])
@@ -87,16 +137,16 @@ def verify_ui():
         app.cycle_usage_test()
         assert "8% remaining" in app.buddy_status.cget("text")
         assert "8% remaining" in app.compact_badge.cget("text")
-        for buddy in (app.buddy, app.compact_buddy):
+        for buddy in (app.display_buddy, app.compact_buddy):
             assert any(role == "low_idle" for role, _, _ in buddy._symbol_images)
         app.simulate("working")
-        for buddy in (app.buddy, app.compact_buddy):
+        for buddy in (app.display_buddy, app.compact_buddy):
             assert any(role == "low_working" for role, _, _ in buddy._symbol_images)
         app.view_choice.set("Character")
         app.choose_view()
         assert len(app.pet.frames("low_idle", px(216))) == 6
         working = app.pet.frames("low_working", px(216))[0]
-        for buddy in (app.buddy, app.compact_buddy):
+        for buddy in (app.display_buddy, app.compact_buddy):
             assert buddy.itemcget(buddy.find_all()[0], "image") == str(working)
         app.clear_simulations()
         app.view_choice.set("Symbol")
@@ -108,17 +158,17 @@ def verify_ui():
         app.cycle_usage_test()
         assert "Test · Codex out of usage" == app.compact_status.cget("text")
         last_frame = len(exhausted_frame_ms())
-        assert any(role == "exhausted_idle" and frame == last_frame for role, _, frame in app.buddy._symbol_images)
+        assert any(role == "exhausted_idle" and frame == last_frame for role, _, frame in app.display_buddy._symbol_images)
         app.view_choice.set("Character")
         app.choose_view()
         frames = app.pet.frames("exhausted_idle", px(216))
         assert len(frames) == last_frame + 1 == 17
-        assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(frames[-1])
+        assert app.display_buddy.itemcget(app.display_buddy.find_all()[0], "image") == str(frames[-1])
         app.cycle_usage_test()
         assert app.model.mood() == "recovery"
         assert app.compact_status.cget("text") == "Test · Codex usage restored"
         recovered = app.pet.frames("exhausted", px(216))[0]
-        assert app.buddy.itemcget(app.buddy.find_all()[0], "image") == str(recovered)
+        assert app.display_buddy.itemcget(app.display_buddy.find_all()[0], "image") == str(recovered)
         app.cycle_usage_test()
         assert app.model.mood() == "idle"
         app.motion.set(True)
@@ -137,9 +187,10 @@ def verify_ui():
         now[0] += 15
         app.render()
         assert app.compact_status.cget('text') == 'Answer requested'
-        for buddy in (app.buddy, app.compact_buddy):
+        for buddy in (app.display_buddy, app.compact_buddy):
             badge = buddy.find_withtag('finished_replies')
-            assert len(badge) == 2 and buddy.itemcget(badge[-1], 'text') == '2'
+            assert badge and all(buddy.type(item) != 'text' for item in badge)
+            assert any(buddy.itemcget(item, 'fill') == '#50e171' for item in badge)
         x0, y0, x1, y1 = app.compact_buddy.bbox('finished_replies')
         app.open_reply_badge(SimpleNamespace(widget=app.compact_buddy, x=(x0+x1)//2, y=(y0+y1)//2))
         assert app.selected_queue_entry().in_badge
@@ -286,6 +337,20 @@ def verify_ui():
         assert settings.idle_clock.face == 'analog' and settings.idle_clock.hands == 'sword'
         assert settings.idle_clock.legend == 'dive' and settings.idle_clock.date == '4:30'
         assert settings.idle_clock.seconds
+        app.open_prism_sleep()
+        widgets = list(descendants(app.idle_display_window))
+        overlay = next(w for w in widgets if isinstance(w, ttk.Radiobutton) and
+                       w.cget('text').startswith('Clock over status'))
+        clear = next(w for w in widgets if isinstance(w, ttk.Checkbutton) and
+                     w.cget('text') == 'Transparent clock background')
+        overlay.invoke()
+        root.after(200, root.quit)
+        root.mainloop()
+        assert not clear.instate(('disabled',))
+        clear.invoke()
+        next(w for w in widgets if isinstance(w, ttk.Button) and w.cget('text') == 'Save').invoke()
+        options = load_state(app.state_path).idle_clock
+        assert options.placement == 'overlay' and options.transparent
         app.open_prism_setup()
         app.open_brightness_schedule()
         root.update()

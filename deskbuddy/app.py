@@ -20,12 +20,13 @@ from zoneinfo import ZoneInfo
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .calendar_window import open_calendar_window
 from .model import Model, SESSION_LABELS, load_state, save_state
-from .idle_clock import ClockArtwork
+from .idle_clock import ClockArtwork, image_tools
 from .idle_clock_window import open_idle_clock_window
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
 from .codex_usage import UsageMonitor, UsageProbe, UsageReading, UsageTransition
+from .comfyui import DEFAULT_PORT as COMFYUI_DEFAULT_PORT, ComfyUIMonitor
 from .connection_icons import draw_connection_icon
 from .connectivity import NetworkMonitor, connection_issue
 from .google_calendar import GoogleCalendarSync
@@ -33,7 +34,7 @@ from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, Na
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
-from .prism import PrismLink, countdown_snapshot, display_snapshot, load_pairing
+from .prism import MAX_QUEUED_JOBS, PrismLink, countdown_snapshot, display_snapshot, load_pairing
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
 from .sprites import STATUS_LOOPS, PetAppearance, PetSpriteSheet, closing_frame, status_frame
@@ -127,7 +128,7 @@ def button(parent, text, command, primary=False, **kwargs):
 class Buddy(tk.Canvas):
     """Original vector artwork at the target prism's 240-by-240 resolution."""
 
-    def __init__(self, parent, pet=None):
+    def __init__(self, parent, pet=None, *, overview=False):
         super().__init__(parent, width=px(240), height=px(240), bg="#0e2027", bd=0,
                          highlightthickness=1, highlightbackground=EDGE, takefocus=False)
         self.pet = pet
@@ -135,15 +136,35 @@ class Buddy(tk.Canvas):
         self.animation_key = None
         self.animation_start = 0
         self.usage_in_motion = False
+        self.overview = overview
+        self.size = 240
+
+    def resize(self, size):
+        if size != self.size:
+            self.size = size
+            self.configure(width=px(size), height=px(size))
+
+    def unit(self, value):
+        return px(value * self.size / 240)
 
     def draw_reply_badge(self, count):
         if not count:
             return
-        self.create_rectangle(px(202), px(4), px(236), px(38),
-                              fill=REPLY_GREEN, outline="", tags="finished_replies")
-        if count > 1:
-            self.create_text(px(219), px(21), text=str(count) if count < 100 else "99+",
-                             font=(FONT, 11, "bold"), fill=BG, tags="finished_replies")
+        # Keep the original click target around the smaller envelope.
+        self.create_rectangle(self.unit(202), self.unit(4), self.unit(236), self.unit(38),
+                              fill="", outline="", tags="finished_replies")
+        self.create_rectangle(self.unit(212), self.unit(6), self.unit(235), self.unit(23),
+                              fill=REPLY_GREEN, outline="#10251a", width=self.unit(2), tags="finished_replies")
+        self.create_line(*(self.unit(v) for v in (214, 9, 224, 16, 233, 9)),
+                         fill="#10251a", width=max(1, self.unit(2)), tags="finished_replies")
+
+    def draw_queued_jobs(self, count):
+        if not count:
+            return
+        count_label = str(count) if count < 100 else "99+"
+        self.create_rectangle(self.unit(4), self.unit(4), self.unit(59), self.unit(30), fill=BG, outline=BLUE)
+        self.create_text(self.unit(31), self.unit(17), text=f"Q {count_label}",
+                         font=(FONT, max(7, round(10 * self.size / 240)), "bold"), fill=BLUE)
 
     def draw_load_badges(self, flags):
         cpu = "CPU" if flags & CPU_BUSY else "CPU 1" if flags & CORE_BUSY else ""
@@ -151,13 +172,15 @@ class Buddy(tk.Canvas):
             if not text:
                 continue
             tags = ("load_badge", "cpu_load" if left == 4 else "gpu_load")
-            self.create_rectangle(px(left + 3), px(214), px(left + 47), px(235),
+            self.create_rectangle(self.unit(left + 3), self.unit(214), self.unit(left + 47), self.unit(235),
                                   fill=BG, outline=AMBER, width=px(2), tags=tags)
             for pin in (220, 229):
-                self.create_line(px(left), px(pin), px(left + 50), px(pin),
+                self.create_line(self.unit(left), self.unit(pin), self.unit(left + 50), self.unit(pin),
                                  fill=AMBER, tags=tags)
-            self.create_rectangle(px(left + 5), px(216), px(left + 45), px(233), fill=BG, outline=BG, tags=tags)
-            self.create_text(px(left + 25), px(224), text=text, font=(FONT, 9, "bold"), fill=AMBER, tags=tags)
+            self.create_rectangle(self.unit(left + 5), self.unit(216), self.unit(left + 45), self.unit(233),
+                                  fill=BG, outline=BG, tags=tags)
+            self.create_text(self.unit(left + 25), self.unit(224), text=text,
+                             font=(FONT, max(7, round(9 * self.size / 240)), "bold"), fill=AMBER, tags=tags)
 
     def draw(self, mood, animate=False, *, low_usage=False, closed_working=False, connection=None):
         self.delete("all")
@@ -171,7 +194,7 @@ class Buddy(tk.Canvas):
             self.animation_start = now
             self.animation_key = animation_key
         if connection:
-            draw_connection_icon(self, connection.icon, px(240))
+            draw_connection_icon(self, connection.icon, px(self.size))
             return
         elapsed = now - self.animation_start
         tick = int(elapsed * 6)
@@ -188,7 +211,7 @@ class Buddy(tk.Canvas):
                 self.usage_in_motion = animate and frame < len(frame_ms)
                 if recovering:
                     frame = len(frame_ms) - frame
-            draw_symbol(self, look, size=px(240), frame=frame)
+            draw_symbol(self, look, size=px(self.size), frame=frame)
             return
         dx, dy = STATUS_LOOPS[mood][2:] if loop_frame else (0, 0)
         sign_step = closing_frame(elapsed, 6) if animate else 5
@@ -197,7 +220,7 @@ class Buddy(tk.Canvas):
                 look = "exhausted"
             custom_skin = isinstance(self.pet, PetAppearance) and look in self.pet.skins
             needs_sign = mood == "exhausted" and not custom_skin
-            frames = self.pet.frames(look if custom_skin else ("idle" if usage_scene else mood), px(216))
+            frames = self.pet.frames(look if custom_skin else ("idle" if usage_scene else mood), self.unit(216))
             bundled = isinstance(self.pet, PetAppearance) and self.pet.base.path == (
                 asset_root() / "assets" / "pets" / "diogenes" / "spritesheet.png")
             if usage_scene and custom_skin:
@@ -217,11 +240,12 @@ class Buddy(tk.Canvas):
                 frame = loop_frame if mood == "idle" and len(frames) > 1 else 0
             else:
                 frame = tick % len(frames) if animate else 0
-            self.create_image(px(120 + dx if bundled else 120), px(120 + dy if bundled else 120), image=frames[frame])
+            self.create_image(self.unit(120 + dx if bundled else 120), self.unit(120 + dy if bundled else 120), image=frames[frame])
             # Status decoration belongs to this app, not to the pet's skin/face.
             tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
                     "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
-            self.create_rectangle(px(3), px(3), px(237), px(237), outline=tint, width=px(2))
+            if not self.overview:
+                self.create_rectangle(self.unit(3), self.unit(3), self.unit(237), self.unit(237), outline=tint, width=px(2))
             if needs_sign:
                 self.draw_closed_sign(sign_step)
             return
@@ -259,20 +283,23 @@ class Buddy(tk.Canvas):
             symbol = {"attention": "!", "name": "?", "working": "···"}[mood]
             self.create_text(197, 53, text=symbol, fill=BG, font=(FONT, 21, "bold"))
         self.create_text(120, 223, text="DESK BUDDY", fill="#7eaca9", font=(FONT, 8, "bold"))
-        self.scale("all", 0, 0, UI_SCALE, UI_SCALE)
+        scale = px(self.size) / 240
+        self.scale("all", 0, 0, scale, scale)
         # Canvas coordinates scale, but line widths are separate pixel values.
-        if UI_SCALE != 1:
+        if scale != 1:
             for item in self.find_all():
                 if "width" in self.itemconfigure(item) and self.type(item) != "text":
-                    self.itemconfigure(item, width=px(float(self.itemcget(item, "width"))))
+                    self.itemconfigure(item, width=max(1, round(scale * float(self.itemcget(item, "width")))))
         if mood == "exhausted":
             self.usage_in_motion = animate and sign_step < 5
             self.draw_closed_sign(sign_step)
 
     def draw_closed_sign(self, step):
         y = 48 + min(step, 5) * 18
-        self.create_rectangle(px(66), px(y), px(174), px(y + 30), fill=BG, outline=AMBER, width=px(2))
-        self.create_text(px(120), px(y + 15), fill=AMBER, text="CLOSED", font=(FONT, 13, "bold"))
+        self.create_rectangle(self.unit(66), self.unit(y), self.unit(174), self.unit(y + 30),
+                              fill=BG, outline=AMBER, width=px(2))
+        self.create_text(self.unit(120), self.unit(y + 15), fill=AMBER, text="CLOSED",
+                         font=(FONT, max(8, round(13 * self.size / 240)), "bold"))
 
 
 class App:
@@ -313,6 +340,7 @@ class App:
         self.calendar_window = None
         self.idle_display_window = None
         self.clock_error = ""
+        self.preview_clock_key = None
         self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
                               if sys.platform == "win32" else None)
         self.name_listener = None
@@ -334,6 +362,7 @@ class App:
         self.network_monitor = NetworkMonitor()
         self.connection_preview = None
         self.load_monitor = LoadMonitor()
+        self.comfyui_monitor = ComfyUIMonitor(self.model.comfyui_port) if self.model.comfyui_port else None
         self.load_preview = None
         self.live_usage_transition = UsageTransition()
         self.test_usage_transition = UsageTransition()
@@ -385,7 +414,7 @@ class App:
             self.model.timer.value != (self.model.timer.duration if self.model.timer.mode == "down" else 0))
         root.title("Desk Buddy — desktop prototype")
         root.configure(bg=BG)
-        fit_window(root, px(1080), px(730), min_width=390, min_height=200)
+        fit_window(root, px(1080), px(630), min_width=390, min_height=200)
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.setup_style()
         self.build()
@@ -419,35 +448,212 @@ class App:
         return f
 
     def build(self):
-        page = ScrollPane(self.root, background=BG, min_content_width=px(425))
-        shell = tk.Frame(page.canvas, bg=BG, padx=16, pady=12)
-        page.set_content(shell)
-        shell.columnconfigure(0, weight=1)
-        shell.rowconfigure(1, weight=1)
-        header = tk.Frame(shell, bg=BG)
-        header.grid(row=0, column=0, sticky="ew", pady=(0, 15))
-        label(header, "Desk Buddy", 18, bold=True).pack(side="left")
-        button(header, "Floating view  Ctrl+M", self.open_compact).pack(side="right")
+        header = tk.Frame(self.root, bg=BG, padx=12, pady=5)
+        header.pack(fill="x")
+        navigation = tk.Frame(header, bg=BG)
+        navigation.pack(fill="x")
+        self.overview_nav = button(navigation, "Overview", lambda: self.show_section("overview"), padx=6, pady=4)
+        self.alert_nav = button(navigation, "Alerts", self.open_alert_queue, padx=6, pady=4)
+        self.display_nav = button(navigation, "Pet & Display", lambda: self.show_section("display"), padx=6, pady=4)
+        self.sources_nav = button(navigation, "Sources", lambda: self.show_section("sources"), padx=6, pady=4)
+        for item in (self.overview_nav, self.alert_nav, self.display_nav, self.sources_nav):
+            item.pack(side="left", padx=(0, 4))
+        floating = button(navigation, "Floating view", self.open_compact, padx=6, pady=4)
+        floating.pack(side="right")
 
-        body = tk.Frame(shell, bg=BG)
-        body.grid(row=1, column=0, sticky="nsew")
-        body.columnconfigure(0, weight=0, minsize=px(310))
-        body.columnconfigure(1, weight=1)
-        body.rowconfigure(0, weight=1)
-        left = self.card(body, row=0, column=0, sticky="nsew", padx=(0, 14))
-        label(left, "YOUR DESK BUDDY", 10, MINT, True).pack(anchor="w")
-        label(left, "Desktop preview · 240 × 240", 10, MUTED).pack(anchor="w", pady=(3, 16))
-        self.buddy = Buddy(left, self.pet)
+        self.page = ScrollPane(self.root, background=BG, min_content_width=px(365))
+        shell = tk.Frame(self.page.canvas, bg=BG, padx=12, pady=5)
+        self.page.set_content(shell)
+        shell.columnconfigure(0, weight=1)
+        self.sections = {name: tk.Frame(shell, bg=BG) for name in ("overview", "display", "sources", "prism", "diagnostics")}
+        for section in self.sections.values():
+            section.grid(row=0, column=0, sticky="ew")
+        self.build_overview(self.sections["overview"])
+        self.build_display(self.sections["display"])
+        self.build_sources(self.sections["sources"])
+        self.build_prism(self.sections["prism"])
+        self.build_diagnostics(self.sections["diagnostics"])
+        self.footer = label(shell, self.message, 9, MUTED, anchor="w", justify="left", wraplength=700)
+        self.footer.grid(row=1, column=0, sticky="ew")
+        self.show_section("overview")
+        self.page.canvas.bind("<Configure>", self.reflow_overview, add="+")
+        self.root.bind("<Configure>", lambda event: self.resize_navigation(event, floating), add="+")
+        self.build_menu()
+
+    def resize_navigation(self, event, floating):
+        if event.widget != self.root:
+            return
+        if event.width < px(500):
+            floating.pack_forget()
+        elif not floating.winfo_manager():
+            floating.pack(side="right")
+
+    def show_section(self, name):
+        self.active_section = name
+        if name == "sources":
+            self.source_thread_id = None
+            self.refresh_sources()
+        for key, section in self.sections.items():
+            if key == name:
+                section.grid()
+            else:
+                section.grid_remove()
+        for key, nav in (("overview", self.overview_nav), ("display", self.display_nav), ("sources", self.sources_nav)):
+            nav.config(bg=MINT if key == name else EDGE, fg=BG if key == name else TEXT)
+        self.page.canvas.yview_moveto(0)
+        self.page.canvas.xview_moveto(0)
+
+    def build_overview(self, overview):
+        self.overview_layout = None
+        overview.columnconfigure(0, weight=3, uniform="overview")
+        overview.columnconfigure(1, weight=2, uniform="overview")
+        self.pet_card = self.card(overview, row=0, column=0, rowspan=2, sticky="nsew")
+        self.pet_card.config(bg="#172e35")
+        self.prism_connection = button(self.pet_card, "Prism", self.show_prism, anchor="w", padx=8, pady=2)
+        self.prism_connection.pack(fill="x")
+        self.buddy = Buddy(self.pet_card, self.pet, overview=True)
+        self.buddy.configure(bg=self.pet_card.cget("bg"), highlightthickness=0)
         self.buddy.bind("<Button-1>", self.open_reply_badge)
-        self.buddy.symbol_view = self.view_mode == 'symbol'
         self.buddy.pack()
+        self.pet_name = label(self.pet_card, size=17, bold=True, justify="center", wraplength=400)
+        self.pet_name.pack(fill="x")
+        self.buddy_status = label(self.pet_card, size=11, color=MUTED, justify="center", wraplength=390)
+        self.buddy_status.pack(fill="x", pady=(2, 0))
+
+        self.timer_card = self.card(overview, row=0, column=1, sticky="ew")
+        self.build_timer(self.timer_card)
+        self.alert_card = self.card(overview, row=1, column=1, sticky="new")
+        self.build_overview_alerts(self.alert_card)
+
+    def build_timer(self, timer):
+        timer.columnconfigure(0, weight=1)
+        label(timer, "Focus timer", 10, MUTED, True).grid(row=0, column=0, sticky="w")
+        self.timer_summary = label(timer, size=11, anchor="w")
+        self.timer_summary.grid(row=1, column=0, sticky="ew", pady=(3, 0))
+        self.clock_label = label(timer, size=36, bold=True)
+        self.clock_label.grid(row=2, column=0, sticky="w")
+        self.progress = ttk.Progressbar(timer, style="Buddy.Horizontal.TProgressbar", maximum=1)
+        self.progress.grid(row=3, column=0, sticky="ew", pady=(0, 4))
+        self.timer_caption = label(timer, size=10, color=MUTED, justify="left", anchor="w")
+        self.timer_caption.grid(row=4, column=0, sticky="ew")
+        actions = tk.Frame(timer, bg=CARD)
+        actions.grid(row=5, column=0, sticky="w", pady=(5, 0))
+        self.start_button = button(actions, "Start", self.toggle_overview_timer, True, padx=7, pady=4)
+        self.start_button.grid(row=0, column=0, sticky="w")
+        self.timer_edit = button(actions, "Edit timer…", self.edit_overview_timer, padx=7, pady=4)
+        self.timer_edit.grid(row=0, column=1, padx=(5, 0))
+        self.reset_button = button(actions, "Reset", self.reset_timer_from_overview, padx=7, pady=4)
+        self.reset_button.grid(row=0, column=2, padx=(5, 0))
+
+        self.task = tk.StringVar(value=self.model.timer.label)
+        self.minutes = tk.StringVar(value=f"{self.model.timer.duration / 60:g}")
+        self.mode = tk.StringVar(value="Countdown" if self.model.timer.mode == "down" else "Count up")
+        self.timer_editor = editor = tk.Frame(timer, bg=CARD)
+        editor.columnconfigure(0, weight=1)
+        editor.grid(row=6, column=0, sticky="ew", pady=(6, 0))
+        label(editor, "Task name", 10, MUTED).grid(row=0, column=0, sticky="w")
+        self.task_entry = ttk.Entry(editor, textvariable=self.task, width=14)
+        self.task_entry.grid(row=1, column=0, sticky="ew")
+        options = tk.Frame(editor, bg=CARD)
+        options.grid(row=2, column=0, sticky="w", pady=(4, 0))
+        label(options, "Minutes", 10, MUTED).grid(row=0, column=0, sticky="w")
+        self.minute_entry = ttk.Entry(options, textvariable=self.minutes, width=6)
+        self.minute_entry.grid(row=1, column=0, sticky="w")
+        label(options, "Mode", 10, MUTED).grid(row=0, column=1, sticky="w", padx=(5, 0))
+        self.mode_select = ttk.Combobox(options, textvariable=self.mode, values=("Countdown", "Count up"), state="readonly", width=10)
+        self.mode_select.grid(row=1, column=1, sticky="w", padx=(5, 0))
+        for entry in (self.task_entry, self.minute_entry, self.mode_select):
+            entry.bind("<Escape>", lambda event: self.edit_overview_timer())
+        self.timer_editor.grid_remove()
+        self.timer_expanded = None
+
+    def edit_overview_timer(self):
+        if self.timer_editor.winfo_manager():
+            self.timer_editor.grid_remove()
+            self.timer_edit.config(text="Edit timer…")
+            self.timer_edit.focus_set()
+        else:
+            self.timer_editor.grid()
+            self.timer_edit.config(text="Done editing")
+            self.task_entry.focus_set()
+        return "break"
+
+    def toggle_overview_timer(self):
+        if self.model.timer.running:
+            self.pause_timer()
+        else:
+            self.start_timer()
+
+    def reset_timer_from_overview(self):
+        self.start_button.focus_set()
+        self.reset_timer()
+
+    def build_overview_alerts(self, attention):
+        attention.columnconfigure(0, weight=1)
+        copy = tk.Frame(attention, bg=CARD)
+        copy.grid(row=0, column=0, sticky="ew")
+        self.alert_count = label(copy, size=10, color=MUTED, bold=True, anchor="w")
+        self.alert_count.pack(fill="x")
+        self.alert_title = label(copy, "All clear", 14, bold=True, anchor="w", justify="left")
+        self.alert_title.pack(fill="x")
+        self.alert_detail = label(copy, size=10, color=MUTED, justify="left", anchor="w")
+        self.alert_detail.pack(fill="x")
+        self.queue_label = label(copy, size=10, color=MUTED, justify="left", anchor="w")
+        self.queue_label.pack(fill="x", pady=(3, 0))
+        self.alert_actions = tk.Frame(attention, bg=CARD)
+        self.alert_actions.grid(row=1, column=0, sticky="w", pady=(5, 0))
+        self.ack_button = button(self.alert_actions, "Got it", self.acknowledge, True, padx=6, pady=4)
+        self.queue_button = button(self.alert_actions, "Alert queue  F6", self.open_alert_queue, padx=6, pady=4)
+        self.dismiss_button = button(self.alert_actions, "Dismiss all", self.dismiss_all, padx=6, pady=4, state="disabled")
+        for item in (self.ack_button, self.queue_button, self.dismiss_button):
+            item.pack(side="left", padx=(0, 4))
+
+    def reflow_overview(self, event):
+        width = max(event.width, self.page.min_content_width) - px(24)
+        short = event.height < px(485)
+        wide = width >= px(570)
+        if (short, wide) != self.overview_layout:
+            self.overview_layout = short, wide
+            overview = self.sections["overview"]
+            group = "overview" if wide else ""
+            overview.columnconfigure(0, weight=3 if wide else 1, uniform=group)
+            overview.columnconfigure(1, weight=2 if wide else 0, uniform=group)
+            self.pet_card.grid_configure(row=0, column=0, rowspan=2 if wide and not short else 1,
+                                         padx=(0, px(10)) if wide else 0, pady=(0, px(7)) if short or not wide else 0)
+            self.timer_card.grid_configure(row=0 if wide else 1, column=1 if wide else 0, pady=(0, px(7)))
+            self.alert_card.grid_configure(row=1 if wide else 2, column=1 if wide and not short else 0,
+                                           columnspan=2 if short and wide else 1)
+            self.alert_actions.grid_configure(row=0 if short and wide else 1, column=1 if short and wide else 0,
+                                               pady=0 if short and wide else (px(5), 0))
+            for card in (self.pet_card, self.timer_card, self.alert_card):
+                card.config(padx=px(11 if short else 15), pady=px(7 if short else 11))
+            self.buddy.resize(146 if short else (278 if wide else 216))
+            self.pet_name.config(font=(FONT, 13 if short else 17, "bold"))
+            self.clock_label.config(font=(FONT, 28 if short else 38, "bold"))
+            if short:
+                self.queue_label.pack_forget()
+            else:
+                self.queue_label.pack(fill="x", pady=(px(3), 0))
+        alert_width = width - px(340) if short and wide else (width*2//5 if wide else width) - px(32)
+        timer_width = (width*2//5 if wide else width) - px(35)
+        for widget in (self.alert_title, self.alert_detail, self.queue_label):
+            widget.config(wraplength=max(px(170), alert_width))
+        self.timer_caption.config(wraplength=max(px(120), timer_width))
+        self.buddy_status.config(wraplength=max(px(120), (width*3//5 if wide else width)-px(40)))
+        self.footer.config(wraplength=width)
+
+
+    def build_display(self, display):
+        display.columnconfigure(0, weight=1)
+        left = self.card(display, row=0, column=0, sticky="ew")
         label(left, "PRISM VIEW", 10, MINT, True).pack(anchor="w", pady=(12, 3))
         self.view_choice = tk.StringVar(value='Symbol' if self.view_mode == 'symbol' else 'Character')
         self.view_select = ttk.Combobox(left, textvariable=self.view_choice,
                                        values=('Character', 'Symbol'), state='readonly', width=24)
         self.view_select.pack(fill='x')
         self.view_select.bind('<<ComboboxSelected>>', self.choose_view)
-        label(left, 'Prism output uses bundled Diogenes artwork.', 9, MUTED, wraplength=265, justify='left').pack(anchor='w', pady=(3, 0))
+        label(left, 'Prism status art uses bundled Diogenes. The idle clock uses your selected pet.',
+              9, MUTED, wraplength=265, justify='left').pack(anchor='w', pady=(3, 0))
         label(left, "PET", 10, MINT, True).pack(anchor="w", pady=(12, 3))
         self.pet_choice = tk.StringVar()
         self.pet_select = ttk.Combobox(left, textvariable=self.pet_choice, state="readonly", width=24)
@@ -459,85 +665,142 @@ class App:
         self.delete_pet_button = button(controls, "Delete…", self.delete_pet, padx=8)
         self.delete_pet_button.pack(side="right")
         self.update_pet_choices()
-        self.buddy_status = label(left, size=14, bold=True, wraplength=265, justify="center")
-        self.buddy_status.pack(fill="x", pady=(16, 10))
-        self.counters = label(left, size=10, color=MUTED, wraplength=260, justify="center")
-        self.counters.pack(fill="x")
-        self.session_summary = label(left, size=10, color=MUTED, justify="left", wraplength=265)
-        self.session_summary.pack(fill="x", pady=(15, 0))
-        self.prism_status = label(left, size=10, color=MUTED, justify="left", wraplength=265)
-        self.prism_status.pack(fill="x", pady=(8, 0))
-        button(left, "Prism setup…", self.open_prism_setup, padx=8).pack(anchor="w", pady=(8, 0))
         button(left, "Brightness schedule…", self.open_brightness_schedule, padx=8).pack(anchor="w", pady=(5, 0))
-        button(left, "Prism idle display…", self.open_prism_sleep, padx=8).pack(anchor="w", pady=(5, 0))
+        button(left, "Clock placement & idle display…", self.open_prism_sleep, padx=8).pack(anchor="w", pady=(5, 0))
         self.prism_pulses = tk.BooleanVar(value=self.model.prism_pulses)
         tk.Checkbutton(left, text="Pulse prism on priority alerts", variable=self.prism_pulses,
                        command=self.change_prism_pulses, bg=CARD, fg=TEXT,
                        selectcolor=BG, activebackground=CARD, activeforeground=TEXT,
                        font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
-        self.activity_label = label(left, size=10, color=MUTED, justify="left", wraplength=265)
-        self.activity_label.pack(anchor="w", pady=(8, 0))
-        button(left, "Name alerts…", self.open_name_alerts, padx=8).pack(anchor="w", pady=(5, 0))
-        self.microphone_label = label(left, size=10, color=MUTED, justify="left", wraplength=265)
-        self.microphone_label.pack(anchor="w", pady=(3, 0))
+        self.motion = tk.BooleanVar(value=not self.model.reduced_motion)
+        tk.Checkbutton(left, text="Gentle animation", variable=self.motion, command=self.change_motion,
+                       bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD,
+                       activeforeground=TEXT, font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
+        label(left, "Prism preview", 10, MUTED, True).pack(anchor="w", pady=(10, 3))
+        self.display_buddy = Buddy(left, self.pet)
+        self.display_buddy.symbol_view = self.view_mode == "symbol"
+        self.display_buddy.bind("<Button-1>", self.open_reply_badge)
+        self.display_buddy.pack(anchor="w")
 
-        right = tk.Frame(body, bg=BG)
-        right.grid(row=0, column=1, sticky="nsew")
-        right.columnconfigure(0, weight=1)
-        right.rowconfigure(1, weight=1)
-        timer = self.card(right, row=0, column=0, sticky="ew", pady=(0, 14))
-        timer.columnconfigure(0, weight=1)
-        label(timer, "MAKE TIME VISIBLE", 10, MINT, True).grid(row=0, column=0, sticky="w")
-        self.task = tk.StringVar(value=self.model.timer.label)
-        self.task_entry = tk.Entry(timer, textvariable=self.task, bg=BG, fg=TEXT,
-                                   insertbackground=TEXT, relief="flat", font=(FONT, 11),
-                                   highlightthickness=1, highlightbackground=EDGE,
-                                   highlightcolor=MINT)
-        self.task_entry.grid(row=1, column=0, sticky="ew", ipady=5, pady=(8, 5))
-        options = tk.Frame(timer, bg=CARD)
-        options.grid(row=2, column=0, sticky="ew")
-        self.minutes = tk.StringVar(value=f"{self.model.timer.duration / 60:g}")
-        self.minute_entry = tk.Entry(options, textvariable=self.minutes, width=7, bg=BG, fg=TEXT,
-                                     insertbackground=TEXT, relief="flat", font=(FONT, 11))
-        self.minute_entry.pack(side="left", ipady=7)
-        label(options, " minutes  ", 10, MUTED).pack(side="left")
-        self.mode = tk.StringVar(value="Countdown" if self.model.timer.mode == "down" else "Count up")
-        self.mode_select = ttk.Combobox(options, textvariable=self.mode, values=("Countdown", "Count up"),
-                                        state="readonly", width=12)
-        self.mode_select.pack(side="left")
-        self.clock_label = label(timer, size=36, bold=True)
-        self.clock_label.grid(row=3, column=0, sticky="w", pady=(2, 0))
-        self.progress = ttk.Progressbar(timer, style="Buddy.Horizontal.TProgressbar", maximum=1)
-        self.progress.grid(row=4, column=0, sticky="ew", pady=(3, 5))
-        self.timer_caption = label(timer, size=10, color=MUTED, justify="left", anchor="w")
-        self.timer_caption.grid(row=5, column=0, sticky="ew")
-        actions = tk.Frame(timer, bg=CARD)
-        actions.grid(row=6, column=0, sticky="w", pady=(11, 0))
-        self.start_button = button(actions, "Start timer", self.start_timer, True)
-        self.pause_button = button(actions, "Pause", self.pause_timer)
-        reset_button = button(actions, "Reset", self.reset_timer)
-        self.quick_button = button(actions, "10 sec test", self.quick_timer)
-        timer_buttons = (self.start_button, self.pause_button, reset_button, self.quick_button)
-        for index, action in enumerate(timer_buttons):
-            action.grid(row=0, column=index, sticky="w", padx=(0, 5), pady=(0, 4))
+    def show_prism(self):
+        self.show_section("prism")
+        self.prism_back.focus_set()
 
-        attention = self.card(right, row=1, column=0, sticky="nsew")
-        attention.columnconfigure(0, weight=1)
-        self.alert_count = label(attention, size=11, color=PINK, bold=True)
-        self.alert_count.grid(row=0, column=0, sticky="w")
-        self.alert_title = label(attention, "All clear", 17, bold=True, anchor="w", justify="left", wraplength=480)
-        self.alert_title.grid(row=1, column=0, sticky="ew", pady=(10, 3))
-        self.alert_detail = label(attention, size=10, color=MUTED, justify="left", anchor="w", wraplength=480)
-        self.alert_detail.grid(row=2, column=0, sticky="ew")
-        self.queue_label = label(attention, size=10, color=MUTED, justify="left", anchor="w", wraplength=480)
-        self.queue_label.grid(row=3, column=0, sticky="ew", pady=(8, 0))
-        alert_actions = tk.Frame(attention, bg=CARD)
-        alert_actions.grid(row=4, column=0, sticky="w", pady=(10, 0))
-        self.ack_button = button(alert_actions, "Got it", self.acknowledge, True)
-        self.ack_button.pack(side="left")
-        button(alert_actions, "Alert queue  F6", self.open_alert_queue, padx=8).pack(side="left", padx=(8, 0))
+    def leave_prism(self):
+        self.show_section("overview")
+        self.prism_connection.focus_set()
 
-        tests = self.card(shell, row=2, column=0, sticky="ew", pady=(14, 0))
+    def build_prism(self, prism):
+        prism.columnconfigure(0, weight=1)
+        panel = self.card(prism, row=0, column=0, sticky="ew")
+        self.prism_back = button(panel, "‹ Overview", self.leave_prism)
+        self.prism_back.pack(anchor="w")
+        label(panel, "Prism", 15, bold=True).pack(anchor="w", pady=(8, 0))
+        self.prism_status = label(panel, size=10, color=MUTED, anchor="w", justify="left", wraplength=290)
+        self.prism_status.pack(fill="x", pady=6)
+        button(panel, "Prism setup…", self.open_prism_setup).pack(anchor="w")
+        button(panel, "Prism firmware…", self.open_prism_update).pack(anchor="w", pady=(6, 0))
+
+    def build_sources(self, sources):
+        sources.columnconfigure(0, weight=1)
+        panel = self.card(sources, row=0, column=0, sticky="ew")
+        panel.columnconfigure(0, weight=1)
+        label(panel, "Sources", 15, bold=True).grid(row=0, column=0, sticky="w")
+        self.source_labels = {}
+        self.source_buttons = {}
+        self.source_windows = {}
+        self.source_thread_id = None
+        for index, (name, action) in enumerate((
+            ("Codex", self.open_codex_activity), ("Google Calendar", self.open_google_calendar),
+            ("ComfyUI", self.configure_comfyui), ("Name alerts", self.open_name_alerts),
+        )):
+            row = index * 3 + 1
+            label(panel, name, 11, bold=True).grid(row=row, column=0, sticky="w", pady=(5, 0))
+            summary = label(panel, size=10, color=MUTED, anchor="w", justify="left")
+            summary.grid(row=row+1, column=0, sticky="ew", padx=(0, 6))
+            status = label(panel, size=10, anchor="w", justify="left", wraplength=145)
+            status.grid(row=row, column=1, rowspan=2, sticky="w", padx=(0, 8))
+            configure = button(panel, "Configure…", lambda n=name, a=action: self.configure_source(n, a),
+                               padx=8, pady=5)
+            configure.grid(row=row, column=2, rowspan=2, sticky="e")
+            if name == "Google Calendar" and self.calendar_sync is None:
+                configure.config(state="disabled")
+            self.source_labels[name] = (summary, status)
+            self.source_buttons[name] = configure
+            if index < 3:
+                tk.Frame(panel, bg=EDGE, height=1).grid(row=row+2, column=0, columnspan=3,
+                                                        sticky="ew", pady=(5, 0))
+        def resize(event):
+            narrow = event.width < px(515)
+            for index, (summary, status) in enumerate(self.source_labels.values()):
+                row = index * 3 + 1
+                status.grid_configure(row=row, column=1, rowspan=1 if narrow else 2)
+                summary.grid_configure(columnspan=2 if narrow else 1)
+                summary.config(wraplength=max(px(130), event.width-px(155 if narrow else 315)))
+        panel.bind("<Configure>", resize)
+
+    def configure_source(self, name, action):
+        window = self.source_windows.get(name)
+        if window is not None and window.winfo_exists():
+            window.lift()
+            window.focus_set()
+            return
+        origin = self.source_buttons[name]
+        origin.focus_set()
+        window = action()
+        if window is None:  # The ComfyUI port prompt is modal.
+            origin.focus_set()
+            return
+        self.source_windows[name] = window
+        window.transient(self.root)
+        def closed(event):
+            if event.widget == window:
+                self.source_windows.pop(name, None)
+                if self.running and self.active_section == "sources":
+                    self.root.after_idle(origin.focus_set)
+        window.bind("<Destroy>", closed, add="+")
+        window.focus_set()
+
+    def refresh_sources(self):
+        scope = self.activity_scope
+        if scope.mode == "thread" and scope.thread_id != self.source_thread_id:
+            self.source_thread_id = scope.thread_id
+            self.source_thread_title = dict(recent_desktop_threads(thread_id=scope.thread_id)).get(scope.thread_id) or scope.thread_id
+        scope_text = {"off": "No scope selected", "profile": "Windows profile",
+                      "project": f"Project · {Path(scope.project).name or scope.project}"}
+        target = f"Thread · {self.source_thread_title}" if scope.mode == "thread" else scope_text[scope.mode]
+        codex_status = "Off"
+        if self.activity_error:
+            codex_status = "Unavailable"
+        elif self.activity_receiver:
+            codex_status = self.desktop_activity.status if self.desktop_activity else "Waiting for trusted hooks"
+            if codex_status == "Watching local Desktop activity" or (not self.desktop_activity and self.activity_seen):
+                codex_status = "Watching"
+
+        sync = self.calendar_sync
+        count = len(sync.selected) if sync else 0
+        calendar_status = sync.status if sync else "Windows only"
+        queue = self.comfyui_monitor.snapshot if self.comfyui_monitor else None
+        queue_status = "Off"
+        if queue:
+            queue_status = {None: "Checking…", False: "Offline", True: "Online"}[queue.reachable]
+            if queue.reachable and (queue.running or queue.queued):
+                queue_status = f"{queue.running} running · {queue.queued} queued"
+        for name, summary, status in (
+            ("Codex", target, codex_status),
+            ("Google Calendar", f"{count} calendar{'s' if count != 1 else ''} selected", calendar_status),
+            ("ComfyUI", f"Local queue · port {self.model.comfyui_port}" if queue else "Local queue", queue_status),
+            ("Name alerts", self.name_settings.device, self.name_listener.status if self.name_listener else "Off"),
+        ):
+            description, indicator = self.source_labels[name]
+            if description.cget("text") != summary:
+                description.config(text=summary)
+            if indicator.cget("text") != status:
+                indicator.config(text=status, fg=AMBER if status in ("Offline", "Unavailable") else TEXT)
+
+    def build_diagnostics(self, diagnostics):
+        diagnostics.columnconfigure(0, weight=1)
+        tests = self.card(diagnostics, row=0, column=0, sticky="ew")
         label(tests, "TRY THE SIGNALS", 10, BLUE, True).pack(anchor="w")
         signals = tk.Frame(tests, bg=CARD)
         signals.pack(fill="x", pady=(10, 0))
@@ -560,40 +823,17 @@ class App:
                                    ("Cycle load test", self.cycle_load_test),
                                    ("Clear test signals", self.clear_simulations))
         ]
+        self.quick_button = button(test_actions, "10 sec test", self.quick_timer, padx=6)
+        test_buttons.append(self.quick_button)
         for index, action in enumerate(test_buttons):
-            action.grid(row=index // 3, column=index % 3, sticky="w")
-        self.motion = tk.BooleanVar(value=not self.model.reduced_motion)
-        tk.Checkbutton(tests, text="Gentle animation", variable=self.motion, command=self.change_motion,
-                       bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD,
-                       activeforeground=TEXT, font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
-        self.footer = label(shell, self.message, 9, MUTED, anchor="w", justify="left", wraplength=990)
-        self.footer.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+            action.grid(row=index // 2, column=index % 2, sticky="w")
 
-        layout = None
+        self.counters = label(tests, size=10, color=MUTED)
+        self.counters.pack(anchor="w", pady=(10, 0))
+        self.session_summary = label(tests, size=10, color=MUTED, justify="left", wraplength=290)
+        self.session_summary.pack(anchor="w")
 
-        def reflow(event):
-            nonlocal layout
-            wide = event.width >= px(835)
-            if wide != layout:
-                layout = wide
-                body.columnconfigure(0, weight=0 if wide else 1, minsize=px(310) if wide else 0)
-                left.grid_configure(row=0 if wide else 1, column=0,
-                                    padx=(0, px(14)) if wide else 0, pady=0 if wide else (px(14), 0))
-                right.grid_configure(row=0, column=1 if wide else 0)
-                (left if wide else right).lower(right if wide else left)
-                columns = 7 if wide else 3
-                for index, action in enumerate(test_buttons):
-                    action.grid_configure(row=index // columns, column=index % columns)
-            content_width = max(event.width, page.min_content_width) - px(32)
-            self.footer.configure(wraplength=content_width)
-            detail_width = content_width - px(42 + (324 if wide else 0))
-            for widget in (self.timer_caption, self.alert_title, self.alert_detail, self.queue_label):
-                widget.configure(wraplength=detail_width)
-            timer_columns = 2 if detail_width < px(400) else 4
-            for index, action in enumerate(timer_buttons):
-                action.grid_configure(row=index // timer_columns, column=index % timer_columns)
-
-        page.canvas.bind("<Configure>", reflow, add="+")
+    def build_menu(self):
         menu = tk.Menu(self.root)
         view = tk.Menu(menu, tearoff=False)
         menu.add_cascade(label="View", menu=view, underline=0)
@@ -611,21 +851,18 @@ class App:
             view.add_checkbutton(label="Start at Windows sign-in", variable=self.start_at_login,
                                  state=state, command=self.toggle_startup)
         view.add_command(label="Alert queue…", accelerator="F6", command=self.open_alert_queue)
-        view.add_command(label="Codex activity…", command=self.open_codex_activity)
-        view.add_command(label="Name alerts…", command=self.open_name_alerts)
-        if self.calendar_sync is not None:
-            view.add_command(label="Google Calendar…", command=self.open_google_calendar)
         view.add_command(label="Prism idle display…", command=self.open_prism_sleep)
-        view.add_command(label="Prism firmware…", command=self.open_prism_update)
         view.add_separator()
-        for name, section in (("Timer", timer), ("Alerts", attention), ("Buddy and prism", left), ("Test signals", tests)):
-            view.add_command(label=name, command=lambda target=section: page.jump_to(target))
+        for name, section in (("Overview", "overview"), ("Display", "display"),
+                              ("Diagnostics", "diagnostics")):
+            view.add_command(label=name, command=lambda target=section: self.show_section(target))
         self.root.configure(menu=menu)
 
     def update_pet_choices(self):
         self.pet_entries = self.library.entries()
         self.pet_select["values"] = list(self.pet_entries.values())
         self.pet_choice.set(self.pet_entries.get(self.selected_pet, "Command-line pet (temporary)"))
+        self.pet_name.config(text=self.pet_choice.get())
         self.delete_pet_button.config(state="normal" if self.selected_pet not in (None, "robot", "diogenes") else "disabled")
 
     def choose_view(self, event=None):
@@ -641,7 +878,7 @@ class App:
             messagebox.showerror('Could not save prism view', str(exc), parent=self.root)
             return
         self.view_mode = mode
-        self.buddy.symbol_view = mode == 'symbol'
+        self.display_buddy.symbol_view = mode == 'symbol'
         if self.compact is not None:
             self.compact_buddy.symbol_view = mode == 'symbol'
         if self.prism:
@@ -822,6 +1059,7 @@ class App:
         content.columnconfigure(1, weight=1)
         content.update_idletasks()
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
+        return window
 
     def open_prism_sleep(self):
         if self.idle_display_window is not None and self.idle_display_window.winfo_exists():
@@ -846,16 +1084,49 @@ class App:
         minutes = self.model.prism_idle_minutes
         if self.model.prism_idle_sleep:
             self.prism.set_idle_sleep(minutes)
-            self.prism.set_idle_clock()
         else:
             self.prism.set_idle_sleep(0)
+        options = self.model.idle_clock
+        if self.model.prism_idle_sleep and options.placement == "idle":
+            self.prism.set_idle_clock()
+        else:
             try:
                 artwork = ClockArtwork(self.model.idle_clock, self.pet).payload()
             except (ImportError, OSError, ValueError):
                 self.prism.set_idle_clock()
                 self.clock_error = "Idle clock artwork could not load. Check the image tools and selected pet."
             else:
-                self.prism.set_idle_clock(minutes, artwork)
+                self.prism.set_idle_clock(minutes, artwork, placement=options.placement, transparent=options.transparent)
+
+    def draw_display_clock(self, mood, queued, caption, timer):
+        options = self.model.idle_clock
+        overlay = options.placement == "overlay"
+        if mood not in ("idle", "working") or options.placement == "idle" or (overlay and self.view_mode != "symbol"):
+            return
+        key = options, self.pet
+        if self.preview_clock_key != key:
+            try:
+                self.preview_clock = ClockArtwork(options, self.pet)
+            except (OSError, ImportError, ValueError):
+                self.preview_clock = None
+            self.preview_clock_key = key
+        if not self.preview_clock:
+            return
+        from PIL import ImageTk
+        canvas = self.display_buddy
+        now = datetime.now()
+        if overlay:
+            image = self.preview_clock.overlay_tile(now)
+            x, y = 15, 33 if queued else 18
+        else:
+            image = self.preview_clock.preview(now, motion=not self.model.reduced_motion)
+            x = y = 0
+        image = image.resize((px(image.width), px(image.height)), image_tools()[0].Resampling.NEAREST)
+        canvas.clock_photo = ImageTk.PhotoImage(image, master=canvas)
+        canvas.create_image(px(x), px(y), image=canvas.clock_photo, anchor="nw")
+        canvas.create_text(px(5), px(238), text=caption, anchor="sw", fill=TEXT, font=(FONT, 8))
+        if self.started:
+            canvas.create_text(px(235), px(238), text=clock_text(timer), anchor="se", fill=AMBER, font=(FONT, 9))
 
     def open_brightness_schedule(self):
         window = tk.Toplevel(self.root)
@@ -1082,10 +1353,9 @@ class App:
         pet = self.library.select(key)
         self.selected_pet, self.pet = key, pet
         self.buddy.pet = pet
-        self.buddy.last_mood = None
+        self.display_buddy.pet = pet
         if self.compact is not None:
             self.compact_buddy.pet = pet
-            self.compact_buddy.last_mood = None
         self.update_pet_choices()
         self.sync_prism_idle()
         self.render()
@@ -1168,6 +1438,7 @@ class App:
         self.task.set("Ten-second timer test")
         self.minutes.set(str(10 / 60))
         self.mode.set("Countdown")
+        self.show_section("overview")
         self.start_timer()
 
     def simulate(self, status):
@@ -1192,6 +1463,30 @@ class App:
             self.calendar_window.lift()
         else:
             self.calendar_window = open_calendar_window(self.root, self.calendar_sync)
+        return self.calendar_window
+
+    def update_calendar_notices(self, now):
+        sync = self.calendar_sync
+        for alert in self.model.alerts[:]:
+            if alert.key.startswith("calendar:"):
+                event = sync.delivered.get(alert.key.removeprefix("calendar:"))
+                if event is not None and sync.notice_ended(event, now):
+                    self.model.acknowledge(alert.key)
+        for event in sync.tick(now):
+            self.model.notify(f"calendar:{event.key}", "calendar", "Calendar event", event.title)
+
+    def configure_comfyui(self):
+        port = simpledialog.askinteger(
+            "ComfyUI watcher", "Enter the local ComfyUI port. Enter 0 to turn the watcher off.",
+            parent=self.root, initialvalue=self.model.comfyui_port or COMFYUI_DEFAULT_PORT,
+            minvalue=0, maxvalue=65535,
+        )
+        if port is not None and port != self.model.comfyui_port:
+            if self.comfyui_monitor:
+                self.comfyui_monitor.close()
+            self.model.comfyui_port = port
+            self.comfyui_monitor = ComfyUIMonitor(port) if port else None
+            self.changed()
 
     def microphone_status(self):
         status = self.name_listener.status if self.name_listener else "Off"
@@ -1200,7 +1495,7 @@ class App:
     def open_name_alerts(self):
         if self.name_window and self.name_window.winfo_exists():
             self.name_window.lift()
-            return
+            return self.name_window
         window = self.name_window = tk.Toplevel(self.root)
         window.title("Name alerts")
         page = ScrollPane(window)
@@ -1300,6 +1595,7 @@ class App:
         window.protocol("WM_DELETE_WINDOW", close)
         content.update_idletasks()
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
+        return window
 
     def clear_simulations(self):
         self.usage_preview = None
@@ -1344,6 +1640,10 @@ class App:
     def acknowledge(self, event=None):
         if self.foreground_key is not None:
             self.model.acknowledge(self.foreground_key)
+            self.changed()
+
+    def dismiss_all(self):
+        if self.model.dismiss_all():
             self.changed()
 
     def open_reply_badge(self, event):
@@ -1396,6 +1696,8 @@ class App:
         self.queue_ack.pack(side="left")
         self.queue_resolve = ttk.Button(actions, text="Resolve test input", command=resolve)
         self.queue_resolve.pack(side="left", padx=px(6))
+        self.queue_dismiss = ttk.Button(actions, text="Dismiss all", command=self.dismiss_all)
+        self.queue_dismiss.pack(side="left", padx=(0, px(6)))
         ttk.Button(actions, text="Close", command=close).pack(side="right")
         self.queue_list.bind("<<ListboxSelect>>", lambda _: self.sync_queue_actions())
         self.queue_list.bind("<Return>", dismiss)
@@ -1417,6 +1719,7 @@ class App:
         selected = self.selected_queue_entry()
         self.queue_ack.config(state="normal" if selected and selected.notice_key and selected.dismissible else "disabled")
         self.queue_resolve.config(state="normal" if selected and selected.test_session else "disabled")
+        self.queue_dismiss.config(state=self.dismiss_button.cget("state"))
 
     def select_queue_entry(self, index):
         self.queue_list.selection_clear(0, "end")
@@ -1483,13 +1786,17 @@ class App:
     def render(self):
         codex = self.usage_monitor.snapshot if self.usage_monitor else UsageProbe()
         internet, services = self.network_monitor.internet, {"Codex": codex.reachable}
+        comfyui = self.model.comfyui = self.comfyui_monitor.snapshot if self.comfyui_monitor else None
+        queued_jobs = comfyui.queued if comfyui else 0
+        working = bool(self.model.counts()[0] or self.model.timer.running)
+        if comfyui and not working:
+            services["ComfyUI"] = comfyui.reachable
         if self.connection_preview:
             internet = self.connection_preview != "network"
             services["Codex"] = False
         self.model.connection_issue = issue = connection_issue(internet, services)
         live = codex.reading
         now = self.model.timer_clock()
-        working = bool(self.model.counts()[0] or self.model.timer.running)
         recovering = self.live_usage_transition.observe(live, working, now)
         usage_transition = self.live_usage_transition if self.usage_preview is None else self.test_usage_transition
         self.model.codex_usage = live if self.usage_preview is None else self.usage_preview
@@ -1501,6 +1808,17 @@ class App:
         value = self.model.timer_reading()
         shown = value if self.started else self.preview_value()
         self.clock_label.config(text=clock_text(shown))
+        if self.timer_expanded != self.started:
+            self.timer_expanded = self.started
+            for widget in (self.clock_label, self.progress, self.timer_caption, self.reset_button):
+                widget.grid() if self.started else widget.grid_remove()
+            for widget in (self.timer_summary, self.timer_edit):
+                widget.grid_remove() if self.started else widget.grid()
+            if self.started:
+                self.timer_editor.grid_remove()
+                self.timer_edit.config(text="Edit timer…")
+        if not self.started:
+            self.timer_summary.config(text=f"{self.minutes.get().strip()} min · {self.mode.get()}")
         fraction = value / t.duration if t.mode == "down" else min(1, value / t.duration)
         self.progress["value"] = fraction if self.started else (1 if self.mode.get() == "Countdown" else 0)
         if t.finished:
@@ -1509,21 +1827,22 @@ class App:
             caption = ("Running" if t.running else "Paused") + (" · time remaining" if t.mode == "down" else " · elapsed time; no automatic stop")
         else:
             caption = "Time remaining" if self.mode.get() == "Countdown" else "Elapsed time · duration sets the bar's reference"
-        self.timer_caption.config(text=caption)
-        self.start_button.config(text="Running" if t.running else ("Resume" if self.started and not t.finished else "Start timer"),
-                                 state="disabled" if t.running or t.finished else "normal")
-        self.pause_button.config(state="normal" if t.running else "disabled")
+        self.timer_caption.config(text=f"{t.label} · {caption}" if self.started else caption)
+        self.start_button.config(text="Pause" if t.running else ("Resume" if self.started and not t.finished else "Start"),
+                                 state="disabled" if t.finished else "normal")
         self.quick_button.config(state="disabled" if self.started else "normal")
         for widget in (self.task_entry, self.minute_entry):
-            widget.config(state="disabled" if self.started else "normal", disabledbackground=CARD, disabledforeground=MUTED)
+            widget.config(state="disabled" if self.started else "normal")
         self.mode_select.config(state="disabled" if self.started else "readonly")
         mood = self.model.mood(attention)
         load_flags = self.load_monitor.flags if self.load_preview is None else self.load_preview
         low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
         if self.prism:
+            self.prism_connection.config(text=f"Prism · {self.prism.status}  ›")
             self.prism.set_usage_animation(not self.model.reduced_motion)
             self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value),
-                                    countdown=countdown_snapshot(self.model), load_flags=load_flags)
+                                    countdown=countdown_snapshot(self.model), load_flags=load_flags,
+                                    queued_jobs=min(MAX_QUEUED_JOBS, queued_jobs))
             extra = self.schedule_error or self.schedule_target_text
             lines = [f"Prism: {self.prism.status}"]
             timer_status = self.prism.countdown_status()
@@ -1552,8 +1871,11 @@ class App:
                 lines.append("Connection artwork requires newer prism firmware.")
             if load_flags and self.prism.load_supported is False:
                 lines.append("CPU and GPU indicators require newer prism firmware.")
+            if comfyui and self.prism.comfyui_supported is False:
+                lines.append("ComfyUI labels and queue count require newer prism firmware.")
             self.prism_status.config(text="\n".join(lines))
         else:
+            self.prism_connection.config(text="Prism · Not paired  ›", fg=MUTED)
             self.prism_status.config(text="Prism: not paired" + (f"\n{self.schedule_error}" if self.schedule_error else ''))
         queue = attention.pending
         current = attention.foreground
@@ -1567,16 +1889,25 @@ class App:
         connection_label = issue.label if issue else ""
         cpu = "CPU busy" if load_flags & CPU_BUSY else "One logical CPU busy" if load_flags & CORE_BUSY else ""
         hardware = " · ".join(part for part in (cpu, "GPU busy" if load_flags & GPU_BUSY else "") if part)
-        notes = tuple(value for value in (connection_label, usage, hardware) if value and value != status)
+        comfyui_caption = ""
+        if comfyui:
+            if comfyui.reachable is True:
+                comfyui_caption = f"ComfyUI · {comfyui.running} running · {queued_jobs} queued"
+            else:
+                comfyui_caption = "Checking ComfyUI…" if comfyui.reachable is None else "ComfyUI unavailable"
+        notes = tuple(dict.fromkeys(value for value in (connection_label, usage, hardware, comfyui_caption)
+                                    if value and value != status))
         buddy_caption = "\n".join((status, *notes))
-        self.activity_label.config(text=self.activity_status())
-        self.microphone_label.config(text=self.microphone_status())
+        if self.active_section == "sources":
+            self.refresh_sources()
         signature = (mood, buddy_caption, self.foreground_key, len(parked), tuple(self.model.counts()),
                      tuple((a.key, a.count) for a in queue),
                      tuple((k, v.turn, v.status) for k, v in self.model.sessions.items()))
         if signature != self.last_render:
+            self.dismiss_button.config(state="normal" if any(alert.dismissible for alert in queue) else "disabled")
             self.buddy_status.config(text=buddy_caption, fg=AMBER if usage or issue else TEXT)
             self.alert_count.config(text=pending)
+            self.alert_nav.config(text=f"Alerts ({total})" if total else "Alerts")
             working, waiting, replies = self.model.counts()
             self.counters.config(text=f"{working} working   ·   {waiting} need input   ·   {replies} unread")
             summaries = [f"{s.label}: {SESSION_LABELS[s.status]}" for s in self.model.sessions.values()]
@@ -1608,7 +1939,12 @@ class App:
                 self.queue_label.config(text=breakdown or hint)
                 self.ack_button.config(text=ack_label, state="normal" if current.dismissible else "disabled")
             else:
-                self.alert_title.config(text=status if parked or waiting else "All clear", fg=TEXT)
+                title = "All clear"
+                if waiting:
+                    title = status
+                elif parked:
+                    title = f"{len(parked)} finished {'reply' if len(parked) == 1 else 'replies'}"
+                self.alert_title.config(text=title, fg=TEXT)
                 detail = "Alerts stay here until acknowledged."
                 if waiting:
                     detail = "Open Alert queue to resolve waiting test requests."
@@ -1618,15 +1954,24 @@ class App:
                 self.queue_label.config(text=breakdown)
                 self.ack_button.config(state="disabled", text="Got it")
             self.last_render = signature
-        artwork = {"low_usage": low_usage, "closed_working": self.model.usage_closed_working,
+        artwork = {"low_usage": low_usage and (working or not self.model.comfyui_work),
+                   "closed_working": self.model.usage_closed_working,
                    "connection": issue if mood == "connection" else None}
         self.buddy.draw(mood, not self.model.reduced_motion, **artwork)
         self.buddy.draw_reply_badge(len(parked))
+        self.buddy.draw_queued_jobs(queued_jobs)
         self.buddy.draw_load_badges(load_flags)
+        if self.active_section == "display":
+            self.display_buddy.draw(mood, not self.model.reduced_motion, **artwork)
+            self.draw_display_clock(mood, queued_jobs, status, shown)
+            self.display_buddy.draw_reply_badge(len(parked))
+            self.display_buddy.draw_queued_jobs(queued_jobs)
+            self.display_buddy.draw_load_badges(load_flags)
         self.sync_alert_queue(attention)
         if self.compact is not None:
             self.compact_buddy.draw(mood, not self.model.reduced_motion, **artwork)
             self.compact_buddy.draw_reply_badge(len(parked))
+            self.compact_buddy.draw_queued_jobs(queued_jobs)
             self.compact_buddy.draw_load_badges(load_flags)
             self.compact_status.config(text=status + repeats, fg=AMBER if status in (usage, connection_label) else TEXT)
             self.compact_clock.config(text=f"{clock_text(shown)}  ·  {self.task.get() if not self.started else t.label}")
@@ -1640,6 +1985,7 @@ class App:
             self.compact_mic_status.config(text=self.microphone_status())
             self.compact_ack.config(state=self.ack_button.cget("state"),
                                     text=self.ack_button.cget("text"))
+            self.compact_dismiss.config(state=self.dismiss_button.cget("state"))
 
     def preview_value(self):
         try:
@@ -1684,7 +2030,11 @@ class App:
         self.compact_ack = button(row, "Got it", self.acknowledge, True)
         self.compact_ack.pack(side="left")
         button(row, "Main window", self.show_main).pack(side="right")
-        button(panel, "Alert queue  F6", lambda: self.open_alert_queue(parent=compact)).pack(fill="x", pady=(6, 0))
+        alerts = tk.Frame(panel, bg=BG)
+        alerts.pack(fill="x", pady=(6, 0))
+        button(alerts, "Alert queue  F6", lambda: self.open_alert_queue(parent=compact)).pack(side="left", fill="x", expand=True)
+        self.compact_dismiss = button(alerts, "Dismiss all", self.dismiss_all)
+        self.compact_dismiss.pack(side="right", fill="x", expand=True, padx=(6, 0))
         scale_layout(panel)
         compact.update_idletasks()
         fit_window(compact, px(350), max(px(440), panel.winfo_reqheight() + self.compact_badge.winfo_reqheight()),
@@ -1775,11 +2125,11 @@ class App:
         if self.name_listener and self.name_listener.take_hit():
             self.model.heard_name()
         if self.calendar_sync is not None:
-            for event in self.calendar_sync.tick():
-                self.model.notify(f"calendar:{event.key}", "calendar", "Calendar event", event.title)
+            self.update_calendar_notices(datetime.now(timezone.utc))
         self.update_brightness_schedule()
         self.render()
-        moving = self.buddy.usage_in_motion or (self.compact is not None and self.compact_buddy.usage_in_motion)
+        moving = (self.buddy.usage_in_motion or (self.active_section == "display" and self.display_buddy.usage_in_motion)
+                  or (self.compact is not None and self.compact_buddy.usage_in_motion))
         self.root.after(35 if moving else 200, self.refresh)
 
     def close(self):
@@ -1788,6 +2138,8 @@ class App:
         self.running = False
         self.network_monitor.close()
         self.load_monitor.close()
+        if self.comfyui_monitor:
+            self.comfyui_monitor.close()
         if self.tray:
             self.tray.close()
         self.stop_activity_receiver()

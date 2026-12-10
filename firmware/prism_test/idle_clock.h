@@ -13,16 +13,21 @@ public:
   void receive(WiFiClient &client);
   void cancelUpload();
   void disable();
-  bool sync(time_t localEpoch, uint16_t delay);
+  enum Placement { Idle, Main, Overlay, TransparentOverlay };
+  Placement placement = Idle;
+  bool sync(time_t localEpoch, uint16_t delay, Placement mode);
+  time_t tick() const { return artwork && artwork[3] ? timeNow() : timeNow()/60; }
+  void drawOverlay(lgfx::LGFXBase &target, int x, int y);
   bool available() const { return artwork && epoch; }
   uint16_t minutes() const { return delayMinutes; }
   void redraw() { drawnTime = -1; }
-  bool draw(bool offline, bool motion);
+  bool draw(bool offline, bool motion, bool &updated);
   time_t timeNow() const { return epoch ? epoch + (esp_timer_get_time() - syncedAt) / 1000000 : 0; }
   uint8_t drawnFrame() const { return lastPose % 10; }
   bool analog() const { return artwork && artwork[2]; }
   uint8_t aperture() const { return artwork ? artwork[5] : 0; }
   bool hasCanvas() { return sprite.getBuffer() != nullptr; }
+  uint16_t pixel(int x, int y) { return sprite.readPixel(x, y); }
 
 private:
   LGFX_Sprite sprite;

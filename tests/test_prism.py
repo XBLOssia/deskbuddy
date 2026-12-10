@@ -74,7 +74,8 @@ class PrismTest(unittest.TestCase):
         model.clear_simulations()
         model.connection_issue = connection_issue(True, {"Codex": True, "ComfyUI": False})
         self.assertEqual(model.status(), "ComfyUI unavailable")
-        self.assertEqual(display_state(model), "SERVICE OFFLINE")
+        self.assertEqual(display_state(model), "COMFYUI OFFLINE")
+        self.assertEqual(connection_issue(True, {"Other": False}).prism_label, "SERVICE OFFLINE")
         model.connection_issue = connection_issue(True, {"Codex": True, "ComfyUI": True})
         self.assertEqual(display_state(model), "TIMER RUNNING")
 
@@ -348,6 +349,42 @@ class PrismTest(unittest.TestCase):
             finally:
                 link.close()
                 link.thread.join(timeout=2)
+
+    def test_comfyui_queue_preserves_alert_count_and_clears_with_v12(self):
+        for capability in (b"OK V12", b"ERR"):
+            sent = queue.Queue()
+
+            def exchange(link, message):
+                sent.put(message)
+                if message.endswith("\tCAPS\n"):
+                    return b"OK V6"
+                if message.endswith("\tCAPS COMFY\n"):
+                    return capability
+                return b"OK"
+
+            with self.subTest(capability=capability), patch.object(PrismLink, "exchange", exchange):
+                link = PrismLink("192.0.2.10", "a" * 32)
+                try:
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS\n"))
+                    self.assertIn("\tV6\tIDLE\t", sent.get(timeout=2))
+                    link.set_snapshot(("COMFYUI WORKING", "N", 0, 0, 0, 0), queued_jobs=3)
+                    self.assertTrue(sent.get(timeout=2).endswith("\tCAPS COMFY\n"))
+                    working = sent.get(timeout=2).strip().split("\t")
+                    if capability == b"ERR":
+                        self.assertEqual(working[1:3], ["V6", "WORKING TEST"])
+                        continue
+                    self.assertEqual(working[1:3], ["V12", "COMFYUI WORKING"])
+                    self.assertEqual(working[-3:], ["0", "0", "3"])
+                    link.set_snapshot(("NAME TEST", "N", 0, 0, 2, 1), queued_jobs=3)
+                    foreground = sent.get(timeout=2).strip().split("\t")
+                    self.assertEqual((foreground[2], foreground[10:12], foreground[-1]), ("NAME TEST", ["2", "1"], "3"))
+                    link.set_snapshot(("NAME TEST", "N", 0, 0, 2, 1))
+                    cleared = sent.get(timeout=2).strip().split("\t")
+                    self.assertEqual(cleared[:-1], foreground[:-1])
+                    self.assertEqual(cleared[-1], "0")
+                finally:
+                    link.close()
+                    link.thread.join(timeout=2)
 
     def test_timer_snapshot_survives_overlapping_attention(self):
         now = [100.0]
@@ -655,9 +692,11 @@ class PrismTest(unittest.TestCase):
                         self.assertIn('\tV8\tIDLE\t', setting)
                         self.assertTrue(setting.endswith('\t0\tnight\tkeep\t0\t0\t0\t5\n'))
                         link.set_snapshot(('IDLE', 'N', 0, 0, 2, 2))
-                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t2\t2\t0\n'))
+                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t2\t2\t5\n'))
+                        link.set_snapshot(('INPUT TEST', 'N', 0, 0, 2, 1))
+                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t2\t1\t0\n'))
                         link.set_snapshot(('IDLE', 'N', 0, 0, 1, 1))
-                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t1\t1\t0\n'))
+                        self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t1\t1\t5\n'))
                         link.set_snapshot(('IDLE', 'N', 0, 0, 0, 0))
                         self.assertTrue(messages.get(timeout=2).endswith('\t0\tnight\tkeep\t0\t0\t0\t5\n'))
                     else:

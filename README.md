@@ -31,18 +31,20 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 ## What works
 
 - Countdown and count-up timers, a visible time bar, pause/resume and restart recovery.
-- Name calls and timer completion stay on top. New replies can briefly take the foreground, then move to a green badge after 15 seconds.
+- Name calls and timer completion stay on top. After a Finished reply's 15-second foreground window, a small green envelope marks unread replies.
 - Both companion views and the current prism firmware show the pending alert total, including the current notice. The desktop breaks stacked notices down by type. Repeated occurrences grouped under one notice count once.
 - Optional prism brightness pulses distinguish a name alert from timer completion.
-- **View → Name alerts…** selects a microphone and tunes offline name detection.
+- **Sources → Name alerts → Configure…** selects a microphone and tunes offline name detection.
   Listening starts only on request. See [name alert setup](docs/PROTOTYPE.md#local-name-alerts).
-- **Prism idle display** shows a themed clock or turns the screen off after the idle delay.
+- **Prism idle display** shows a themed clock or turns the screen off after the idle delay, including when unread Finished replies are parked.
 - Two simulated AI sessions, unread reply counts and input/interrupt states.
 - **Test calendar alert** previews how a calendar event shares the highest
   alert priority with name calls and timer completion.
-- **View → Google Calendar…** connects read-only and syncs timed events from
+- **Sources → Google Calendar → Configure…** connects read-only and syncs timed events from
   the calendars you pick. See [Google Calendar setup](docs/PROTOTYPE.md#google-calendar-sync).
-- **View → Codex activity…** selects one thread, a project, or a Windows profile for the local
+- **Sources → ComfyUI → Configure…** reads local workflow activity and shows a
+  separate queued-job count. See [ComfyUI setup](docs/PROTOTYPE.md#comfyui-watcher).
+- **Sources → Codex → Configure…** selects one thread, a project, or a Windows profile for the local
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
 - Codex usage warnings show when the signed-in account is near a limit.
   Diogenes hangs a **Be back later** sign when Codex reports a usage block.
@@ -77,12 +79,12 @@ Pet-library synchronization is manual.
 
 The experimental prism firmware displays Diogenes status artwork and a timer
 over paired local Wi-Fi. Choose character or enlarged-symbol view in the
-companion, and use **Prism setup…** beside the preview for device setup. The
+companion, and use **Overview → Prism → Prism setup…** for device setup. The
 desktop can schedule brightness at fixed times or
 sunrise/sunset; the latter requires optional astronomy and time-zone data.
 See [prism setup and limitations](firmware/prism_test/README.md).
 
-The **View → Prism firmware…** dialog installs updates over Wi-Fi after one-time
+The **Overview → Prism → Prism firmware…** dialog installs updates over Wi-Fi after one-time
 USB setup. See [wireless firmware updates](docs/PROTOTYPE.md#wireless-prism-firmware-updates).
 
 ChatGPT conversations are a separate roadmap item.

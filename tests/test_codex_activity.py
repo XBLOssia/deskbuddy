@@ -338,6 +338,8 @@ class CodexActivityTest(unittest.TestCase):
                 ]
                 index.write_text("\n".join(map(json.dumps, records)) + "\n{", encoding="utf-8")
                 self.assertEqual(recent_desktop_threads(root), [("other", "Same Title"), ("chosen", "Renamed conversation")])
+                self.assertEqual(recent_desktop_threads(root, thread_id="chosen"), [("chosen", "Renamed conversation")])
+                self.assertEqual(recent_desktop_threads(root, thread_id="archived"), [])
                 self.assertEqual(list(watch.poll()), [("UserPromptSubmit", "chosen", "first")])
                 self.assertEqual(set(watch.cursors), {path})
                 db.execute("UPDATE threads SET archived=1 WHERE id='chosen'")
@@ -462,8 +464,9 @@ class CodexActivityTest(unittest.TestCase):
             for session in sessions:
                 self.assertTrue(model.codex_event("Stop", session, "first"))
             model_time[0] = 16.0
-            bucket = ("owner", "local:host")
             unread = set()
+            second_unread = set()
+            buckets = {("owner", "local:first-host"): unread, ("owner", "local:second-host"): second_unread}
 
             def update_read_state():
                 for event in watcher.read_replies():
@@ -474,10 +477,11 @@ class CodexActivityTest(unittest.TestCase):
                 db.execute("CREATE TABLE thread_read_receipts (thread_id, first_unread_turn, last_published_turn)")
                 db.execute("INSERT INTO thread_read_receipts VALUES ('with-receipt', 'first', 'first')")
                 db.commit()
-                with patch.object(watcher, "desktop_unread_snapshot", return_value=("profile", {bucket: unread})), patch(
+                with patch.object(watcher, "desktop_unread_snapshot", return_value=("profile", buckets)), patch(
                         "deskbuddy.codex_desktop.time.monotonic", return_value=100) as clock:
                     self.assertEqual(update_read_state(), 3)
                     unread.add("background")
+                    second_unread.add("background")
                     clock.return_value += 1
                     self.assertEqual(update_read_state(), 3)
                     clock.return_value = 100 + LEGACY_READ_SETTLE_SECONDS
@@ -485,6 +489,15 @@ class CodexActivityTest(unittest.TestCase):
                     self.assertEqual({a.key for a in model.queue()},
                                      {"codex:background:first", "codex:with-receipt:first"})
 
+                    watcher.completed_turns["opened"]["while-open"] = True
+                    self.assertTrue(model.codex_event("Stop", "opened", "while-open"))
+                    model_time[0] += 16
+                    self.assertEqual(update_read_state(), 3)
+                    clock.return_value += LEGACY_READ_SETTLE_SECONDS
+                    self.assertEqual(update_read_state(), 2)
+
+                    second_unread.remove("background")
+                    self.assertEqual(update_read_state(), 2)
                     watcher.completed_turns["background"]["newer"] = True
                     self.assertTrue(model.codex_event("UserPromptSubmit", "background", "newer"))
                     self.assertTrue(model.codex_event("Stop", "background", "newer"))

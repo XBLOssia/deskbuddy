@@ -9,8 +9,9 @@ from uuid import UUID
 
 NETWORK_OFFLINE = "NO INTERNET"
 CODEX_OFFLINE = "CODEX OFFLINE"
+COMFYUI_OFFLINE = "COMFYUI OFFLINE"
 SERVICE_OFFLINE = "SERVICE OFFLINE"
-CONNECTION_STATES = frozenset((NETWORK_OFFLINE, CODEX_OFFLINE, SERVICE_OFFLINE))
+CONNECTION_STATES = frozenset((NETWORK_OFFLINE, CODEX_OFFLINE, COMFYUI_OFFLINE, SERVICE_OFFLINE))
 
 
 @dataclass(frozen=True)
@@ -29,7 +30,7 @@ class ConnectionIssue:
     def prism_label(self):
         if self.service is None:
             return NETWORK_OFFLINE
-        return CODEX_OFFLINE if self.service == "Codex" else SERVICE_OFFLINE
+        return {"Codex": CODEX_OFFLINE, "ComfyUI": COMFYUI_OFFLINE}.get(self.service, SERVICE_OFFLINE)
 
 
 def connection_issue(internet, services):
