@@ -10,7 +10,7 @@ sys.path.insert(0, str(repo))
 from PIL import Image, ImageChops, ImageDraw
 from deskbuddy.connection_icons import icon_strokes
 from deskbuddy.sprites import STATUS_LOOPS, SYMBOL_MOTION_FRAMES, SYMBOL_POSE_MS
-from deskbuddy.symbols import (EXHAUSTED_ART, ROLES, SYMBOL_LOOP_ROLES, TILE_SIZE,
+from deskbuddy.symbols import (EXHAUSTED_ART, SYMBOL_LOOP_ROLES, TILE_SIZE,
                                exhausted_frame_ms, motion_path, recovery_frame_ms, sprite_path)
 from draw_low_usage import recolor_portrait
 
@@ -23,18 +23,9 @@ def encode_array(name, data):
     return len(values)
 
 
-def encode_frame(name, source, *, symbol=False, quality=92, subsampling=0, indexed=False):
+def encode_frame(name, source, *, quality=92, subsampling=0):
     buffer = BytesIO()
-    if symbol:
-        source = source.convert('RGB')
-        if indexed:
-            source = source.quantize(colors=256, dither=Image.Dither.NONE)
-        source.resize((208, 208), Image.Resampling.NEAREST).save(buffer, format='PNG', optimize=True)
-    else:
-        source = source.convert('RGBA')
-        background = Image.new('RGBA', source.size, (0, 0, 0, 255))
-        background.alpha_composite(source)
-        background.convert('RGB').save(buffer, format='JPEG', quality=quality, subsampling=subsampling, optimize=True)
+    black_backed(source).convert('RGB').save(buffer, format='JPEG', quality=quality, subsampling=subsampling, optimize=True)
     return encode_array(name, buffer.getvalue())
 
 
@@ -77,45 +68,65 @@ for role, base_name in (('idle', 'default'), ('working', 'working')):
                 size = encode_repaint('pet_low_working', previous, current)
     print(f'pet_low_{role}: {size} bytes')
 
-# Use the same pixels as the desktop preview, scaled up without interpolation.
-for role in ROLES:
-    if role in EXHAUSTED_ART:
-        continue
-    with Image.open(sprite_path(role)) as source:
-        if source.size != (TILE_SIZE, TILE_SIZE):
-            raise ValueError(f'Unexpected symbol dimensions: {role}')
-        size = encode_frame(f'symbol_{role}', source, symbol=True)
-    print(f'symbol_{role}: {size} bytes')
-
 chunks.append('struct ArtworkFrame { const uint8_t *data; size_t size; };\n')
 chunks.append('enum StatusRole : uint8_t {' + ', '.join(f'{role.upper()}_ART' for role in STATUS_LOOPS) + '};\n')
 chunks.append('struct StatusLoop { uint16_t rest, alternate; int8_t x, y; };\n')
 chunks.append('constexpr StatusLoop status_loops[] = {' + ', '.join(
     '{' + ', '.join(map(str, motion)) + '}' for motion in STATUS_LOOPS.values()) + '};\n')
-for name, images in (
-    ('status_portraits', [f'pet_{"default" if role == "idle" else role}' for role in STATUS_LOOPS]),
-    ('status_symbols', [f'symbol_{role}' for role in STATUS_LOOPS]),
-    ('low_symbols', ['symbol_low_idle', 'symbol_low_working']),
-):
-    chunks.append(f'const ArtworkFrame {name}[] = {{' + ', '.join(
-        f'{{{image}, sizeof({image})}}' for image in images) + '};\n')
+def table(name, rows, dimensions):
+    chunks.append(f'const ArtworkFrame {name}{dimensions} = {{' + ', '.join(rows) + '};\n')
 
+
+def frame_ref(name):
+    return f'{{{name}, sizeof({name})}}'
+
+
+table('status_portraits', [frame_ref('pet_'+('default' if role == 'idle' else role)) for role in STATUS_LOOPS], '[]')
 chunks.append(f'constexpr uint8_t SYMBOL_MOTION_FRAMES = {SYMBOL_MOTION_FRAMES};\n')
 chunks.append(f'constexpr uint16_t SYMBOL_POSE_MS = {SYMBOL_POSE_MS};\n')
 chunks.append(f'constexpr uint8_t LOW_SYMBOL_MOTION = {SYMBOL_LOOP_ROLES.index("low_idle")};\n')
-poses = []
-with Image.open(motion_path()) as sheet:
-    if sheet.size != (TILE_SIZE * SYMBOL_MOTION_FRAMES, TILE_SIZE * len(SYMBOL_LOOP_ROLES)):
-        raise ValueError('Unexpected symbol motion sheet dimensions')
-    for row, role in enumerate(SYMBOL_LOOP_ROLES):
-        images = []
-        for column in range(SYMBOL_MOTION_FRAMES):
-            name = f'symbol_{role}_pose_{column + 1}'
-            tile = sheet.crop((column * TILE_SIZE, row * TILE_SIZE, (column + 1) * TILE_SIZE, (row + 1) * TILE_SIZE))
-            encode_frame(name, tile, symbol=True, indexed=True)
-            images.append(f'{{{name}, sizeof({name})}}')
-        poses.append('{' + ', '.join(images) + '}')
-chunks.append('const ArtworkFrame symbol_poses[][SYMBOL_MOTION_FRAMES] = {' + ', '.join(poses) + '};\n')
+# Store native tiles once. LovyanGFX enlarges them fourfold when drawing.
+tiles_seen = {}
+
+
+def symbol_ref(cell):
+    cell = cell.convert('RGB')
+    if cell.size != (TILE_SIZE, TILE_SIZE):
+        raise ValueError('Incorrect symbol dimensions')
+    pixels = cell.tobytes()
+    if pixels not in tiles_seen:
+        buffer = BytesIO()
+        colors = cell.getcolors(256)
+        if colors:
+            cell = cell.quantize(colors=len(colors), dither=Image.Dither.NONE)
+        cell.save(buffer, format='PNG', optimize=True)
+        name = 'symbol_tile_' + str(len(tiles_seen))
+        encode_array(name, buffer.getvalue())
+        tiles_seen[pixels] = frame_ref(name)
+    return tiles_seen[pixels]
+
+
+packs, closures = [], []
+for pack in ('diogenes', 'robot'):
+    poses = []
+    with Image.open(motion_path(pack)) as sheet:
+        for row, role in enumerate(SYMBOL_LOOP_ROLES):
+            with Image.open(sprite_path(role, pack)) as base:
+                frames = [symbol_ref(base)]
+            for col in range(SYMBOL_MOTION_FRAMES):
+                x, y = col * TILE_SIZE, row * TILE_SIZE
+                frames.append(symbol_ref(sheet.crop((x, y, x+TILE_SIZE, y+TILE_SIZE))))
+            poses.append('{' + ', '.join(frames) + '}')
+    packs.append('{' + ', '.join(poses) + '}')
+    usage = []
+    for role in EXHAUSTED_ART:
+        with Image.open(sprite_path(role, pack)) as strip:
+            if strip.size != (TILE_SIZE*(len(exhausted_frame_ms())+1), TILE_SIZE):
+                raise ValueError('Incorrect usage strip dimensions')
+            frames = [symbol_ref(strip.crop((x, 0, x+TILE_SIZE, TILE_SIZE))) for x in range(0, strip.width, TILE_SIZE)]
+            usage.append('{' + ', '.join(frames) + '}')
+    closures.append('{' + ', '.join(usage) + '}')
+table('symbol_tiles', packs, f'[][{len(SYMBOL_LOOP_ROLES)}][1+SYMBOL_MOTION_FRAMES]')
 
 for icon in ('network', 'service'):
     tile = Image.new('RGB', (208, 208), '#000000')
@@ -139,7 +150,7 @@ for name, timings in (('USAGE_FRAME_ENDS', frame_ms), ('RECOVERY_FRAME_ENDS', re
     chunks.append(f'constexpr uint16_t {name}[] = {{{frame_ends}}};\n')
 chunks.append('struct UsageLayer { const uint8_t *data; size_t size; uint8_t x, y; };\n')
 # The three pot treatments use the same transparent character and sign motion.
-plates, layers, symbols = [], [], []
+plates, layers = [], []
 for index, role in enumerate(EXHAUSTED_ART):
     with Image.open(pet / f'{role}.png') as portraits:
         if portraits.size != (192 * frame_count, 208):
@@ -147,20 +158,6 @@ for index, role in enumerate(EXHAUSTED_ART):
         name = f'usage_pot_{index}'
         encode_frame(name, portraits.crop((192 * 5, 0, 192 * 6, 208)), quality=87, subsampling=2)
         plates.append(f'{{{name}, sizeof({name})}}')
-    with Image.open(sprite_path(role)) as tiles:
-        if tiles.size != (TILE_SIZE * frame_count, TILE_SIZE):
-            raise ValueError(f'Unexpected symbol strip dimensions: {role}')
-        names, encoded = [], {}
-        for frame in range(frame_count):
-            cell = tiles.crop((TILE_SIZE * frame, 0, TILE_SIZE * (frame + 1), TILE_SIZE))
-            pixels = cell.tobytes()
-            if pixels not in encoded:
-                name = f'usage_symbol_{index}_{frame}'
-                encode_frame(name, cell, symbol=True, indexed=True)
-                encoded[pixels] = name
-            names.append(encoded[pixels])
-        symbols.append('{' + ', '.join(f'{{{name}, sizeof({name})}}' for name in names) + '}')
-
 with Image.open(pet / 'usage_motion.png') as motion:
     if motion.mode != 'RGBA' or motion.size != (192 * frame_count, 208):
         raise ValueError('Unexpected portrait motion strip dimensions')
@@ -185,5 +182,5 @@ with Image.open(pet / 'usage_motion.png') as motion:
     print(f'Shared portrait motion: {total} bytes')
 chunks.append('const ArtworkFrame usage_pots[] = {' + ', '.join(plates) + '};\n')
 chunks.append('const UsageLayer usage_layers[] = {' + ', '.join(layers) + '};\n')
-chunks.append('const ArtworkFrame usage_symbols[][USAGE_FRAME_COUNT] = {' + ', '.join(symbols) + '};\n')
+table('usage_symbols', closures, '[][3][USAGE_FRAME_COUNT]')
 (Path(__file__).resolve().parent / 'pet.h').write_text(''.join(chunks), encoding='utf-8')

@@ -1,10 +1,10 @@
-"""Load the square Diogenes status sprites for the desktop preview."""
+"""Load the square status sprites for a bundled pet."""
 from functools import lru_cache
 import json
 import tkinter as tk
 
 from .paths import asset_root
-from .sprites import STATUS_LOOPS
+from .sprites import STATUS_LOOPS, fit_factor
 
 EXHAUSTED_ART = ('exhausted', 'exhausted_idle', 'exhausted_working')
 SYMBOL_LOOP_ROLES = (*STATUS_LOOPS, 'low_idle', 'low_working')
@@ -22,32 +22,32 @@ def recovery_frame_ms(closing):
     return (300, *reversed(closing[1:])) if closing else ()
 
 
-def sprite_path(role):
-    if role not in ROLES:
-        raise ValueError('Unknown symbol role')
-    return asset_root() / 'assets' / 'pets' / 'diogenes' / 'symbols' / f'{role}.png'
+def sprite_path(role, pack="diogenes"):
+    if role not in ROLES or pack not in ("robot", "diogenes"):
+        raise ValueError('Unknown symbol role or pack')
+    return asset_root() / 'assets' / 'pets' / pack / 'symbols' / f'{role}.png'
 
 
-def motion_path():
-    return sprite_path('idle').with_name('status-motion.png')
+def motion_path(pack="diogenes"):
+    return sprite_path('idle', pack).with_name('status-motion.png')
 
 
-def draw_symbol(canvas, mood, size=240, frame=0):
+def draw_symbol(canvas, mood, size=240, frame=0, *, pack="diogenes"):
     """Scale by whole pixels to keep the sprite edges sharp."""
-    zoom = max(1, round(size / 60))
-    cache = getattr(canvas, '_symbol_images', None)
-    if cache is None:
-        cache = canvas._symbol_images = {}
+    zoom = 4 * fit_factor(size * 208 / 240)
+    if getattr(canvas, '_symbol_pack', None) != pack:
+        canvas._symbol_pack = pack
+        canvas._symbol_images = {}
+        canvas._symbol_strips = {}
+    cache = canvas._symbol_images
     key = (mood, zoom, frame)
     if key not in cache:
         if mood in EXHAUSTED_ART or frame:
-            strips = getattr(canvas, '_symbol_strips', None)
-            if strips is None:
-                strips = canvas._symbol_strips = {}
+            strips = canvas._symbol_strips
             if mood in EXHAUSTED_ART:
-                path, column, row = sprite_path(mood), frame, 0
+                path, column, row = sprite_path(mood, pack), frame, 0
             else:
-                path, column, row = motion_path(), frame - 1, SYMBOL_LOOP_ROLES.index(mood)
+                path, column, row = motion_path(pack), frame - 1, SYMBOL_LOOP_ROLES.index(mood)
             original = strips.get(path)
             if original is None:
                 original = strips[path] = tk.PhotoImage(master=canvas, file=str(path))
@@ -56,8 +56,10 @@ def draw_symbol(canvas, mood, size=240, frame=0):
             cell.tk.call(str(cell), 'copy', str(original), '-from', x, y, x + TILE_SIZE, y + TILE_SIZE)
             original = cell
         else:
-            original = tk.PhotoImage(master=canvas, file=str(sprite_path(mood)))
-        cache[key] = original.zoom(zoom)
-    width = TILE_SIZE * zoom
+            original = tk.PhotoImage(master=canvas, file=str(sprite_path(mood, pack)))
+        cache[key] = original.zoom(zoom.numerator)
+        if zoom.denominator != 1:
+            cache[key] = cache[key].subsample(zoom.denominator)
+    width = cache[key].width()
     canvas.create_rectangle(0, 0, size, width, fill='black', outline='')
     canvas.create_image((size - width) // 2, 0, anchor='nw', image=cache[key])

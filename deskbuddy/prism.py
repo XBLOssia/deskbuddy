@@ -121,6 +121,8 @@ class PrismLink:
         # A separate manual marker is sent after an explicit schedule disable.
         self.schedule = None
         self.display_mode = None
+        self.symbol_style = None
+        self.symbols_supported = None
         self.alert_pulses = False
         self.usage_animation = False
         self.status_loop_supported = None
@@ -212,6 +214,16 @@ class PrismLink:
         with self.lock:
             changed = self.display_mode != mode
             self.display_mode = mode
+        if changed:
+            self.wake.set()
+
+    def set_symbol_style(self, pack, legend):
+        if pack not in ("diogenes", "robot") or legend not in ("cardinal", "even", "dive", "none"):
+            raise ValueError("Unknown symbol pack or dial markings.")
+        style = pack, ("cardinal", "even", "dive", "none").index(legend)
+        with self.lock:
+            changed = self.symbol_style != style
+            self.symbol_style = style
         if changed:
             self.wake.set()
 
@@ -312,6 +324,8 @@ class PrismLink:
             return response.strip()
 
     def run(self):
+        sent_style = None
+        refresh_style = 0.0
         supports_count = None
         supports_codex = None
         supports_badge = None
@@ -328,6 +342,7 @@ class PrismLink:
                     state, phase, seconds, fraction, pending, parked = self.snapshot
                     schedule = self.schedule
                     display_mode = self.display_mode
+                    style = self.symbol_style
                     pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
                     motion_enabled = self.usage_animation
                     animate_usage = motion_enabled and state in USAGE_MOTION_STATES
@@ -337,6 +352,13 @@ class PrismLink:
                     queued_jobs = self.queued_jobs
                     timer_pulses = self.alert_pulses
                     idle_clock = self.clock_config
+                if style and (style != sent_style or time.monotonic() >= refresh_style):
+                    pack, legend = style
+                    response = self.exchange(f"{self.key}\tSYMBOLS\t{pack}\t{legend}\n")
+                    if response not in (b"OK SYMBOLS", b"ERR"):
+                        raise OSError("Unexpected prism symbol response.")
+                    self.symbols_supported = response == b"OK SYMBOLS"
+                    sent_style, refresh_style = style, time.monotonic()+30
                 if queued_jobs or state in COMFYUI_STATES:
                     if self.comfyui_supported is None:
                         cap = self.exchange(f"{self.key}\tCAPS COMFY\n") if supports_count else b"ERR"
@@ -509,6 +531,8 @@ class PrismLink:
                 self.status = "Connected"
                 self.sync_idle_clock(idle_clock)
             except OSError:
+                sent_style = None
+                self.symbols_supported = None
                 supports_count = None
                 supports_codex = None
                 supports_badge = None

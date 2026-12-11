@@ -278,6 +278,20 @@ queue empties or the server goes offline. Foreground alerts keep their
 priority, and live Codex work and running timers take priority over ComfyUI.
 [ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
 
+### LM Studio availability
+
+In **Sources → LM Studio → Configure…**, enter the local server port
+(usually 1234). The watcher starts off. The selected port persists across
+restarts, and entering 0 disables it.
+
+Desk Buddy checks the local model list every five seconds and discards the
+response after checking its format. An empty list counts as Online.
+**Access restricted** means the endpoint requires authorization. Desk Buddy
+sends no credentials. If the endpoint goes offline, Sources shows its status
+and an otherwise idle prism shows **SERVICE OFFLINE**. Codex work, timers,
+ComfyUI jobs, and foreground alerts keep their display priority.
+This check measures server availability. Bionic run activity is a future integration.
+
 ### CPU and GPU load indicators
 
 The Windows host samples system performance counters every two seconds. A steady
@@ -374,10 +388,12 @@ See the [firmware build instructions](../firmware/prism_test/README.md#build-and
 Open **Pet & Display → Clock placement & idle display…** to pick a clock placement.
 **After idle delay** keeps the existing idle clock behavior. **Clock as main view**
 shows the selected digital or analog face during ordinary activity. **Clock over
-status icon** adds digital time in the upper left when the prism view is set to
-**Symbol**. Choose **Transparent clock background** to show the motif behind
-the digits. The default is a dark backing. Both placements yield to foreground
-alerts and return when the alert clears. The overlay moves below a ComfyUI
+status icon** follows the clock type in **Symbol** view. Digital time appears in the
+upper left with an optional transparent background. Analog hands and dial markings
+sit over the center of the icon at about 42% icon brightness. The footer and badges
+retain their usual colors. Select **Original robot** or **Diogenes** in Pet & Display
+to switch the prism's symbol pack. Both placements yield to foreground
+alerts and return when the alert clears. The digital overlay moves below a ComfyUI
 queue count when needed. Try Working, Idle and Input needed in the settings preview.
 
 For the idle timeout, choose **Show clock** or **Screen off**

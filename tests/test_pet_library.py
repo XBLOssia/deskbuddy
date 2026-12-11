@@ -59,7 +59,7 @@ class PetLibraryTests(unittest.TestCase):
             self.library.import_pet(bad, "Bad")
         self.assertEqual(self.library.entries(), {"robot": "Original robot"})
 
-    def test_app_import_switch_and_delete_updates_both_windows(self):
+    def test_import_and_delete_update_floating_pet_and_preserve_prism_status_art(self):
         app = App(self.root, self.folder / "state.json")
         app.open_compact()
         with patch("deskbuddy.app.filedialog.askopenfilename", return_value=str(self.source)), \
@@ -69,12 +69,16 @@ class PetLibraryTests(unittest.TestCase):
             error.assert_not_called()
         key = app.selected_pet
         self.assertIn(key, app.library.entries())
-        self.assertIs(app.buddy.pet, app.compact_buddy.pet)
+        self.assertIs(app.compact_buddy.pet, app.pet)
+        self.assertIs(app.buddy.pet, app.prism_pet)
+        self.assertIs(app.display_buddy.pet, app.prism_pet)
         with patch("deskbuddy.app.messagebox.askyesno", return_value=True):
             app.delete_pet()
         self.assertNotIn(key, app.library.entries())
         self.assertEqual(app.selected_pet, "diogenes")
-        self.assertIs(app.buddy.pet, app.compact_buddy.pet)
+        self.assertIs(app.compact_buddy.pet, app.pet)
+        self.assertIs(app.buddy.pet, app.prism_pet)
+        self.assertIs(app.display_buddy.pet, app.prism_pet)
         self.assertTrue(self.source.exists())
         app.close()
         self.root = tk.Tk()

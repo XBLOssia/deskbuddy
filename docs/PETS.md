@@ -133,5 +133,4 @@ direction review. The public export has the exact validated file hash recorded
 in its artwork notes. Private pet IDs, Library records and production archives
 are not required to run the app and are excluded from the published Git files.
 
-The test firmware bundles Diogenes and the symbol artwork. Pet Library imports
-are currently desktop-only.
+The prism bundles Diogenes character art and symbol packs for Diogenes and the original robot. Selecting a built-in pet also selects its symbols on the prism. Imported pets use the Diogenes symbol pack and supply their own artwork for the clock companion.

@@ -17,8 +17,9 @@ def verify_bundle():
     assert abs(schedule_location('America/Chicago').latitude - 41.85) < .001
     assert schedule_location('Minneapolis').zone == 'America/Chicago'
     assert (asset_root() / 'assets/pets/diogenes/appearance.json').is_file()
-    assert all(sprite_path(role).is_file() for role in ROLES)
-    assert motion_path().is_file()
+    for pack in ("diogenes", "robot"):
+        assert all(sprite_path(role, pack).is_file() for role in ROLES)
+        assert motion_path(pack).is_file()
     assert clock_font('bangers', 20).getname()[0] == 'Bangers'
 
 def verify_ui():
@@ -47,6 +48,14 @@ def verify_ui():
         app = App(root, Path(directory) / 'state.json')
         root.geometry(f'{px(790)}x{px(400)}')
         root.deiconify()
+        app.show_section('diagnostics')
+        root.update()
+        preview_card = app.diagnostic_buddy.master
+        assert app.diagnostic_buddy.winfo_viewable() and int(preview_card.grid_info()['column']) == 1
+        root.geometry(f'{px(410)}x{px(350)}')
+        root.update()
+        assert int(preview_card.grid_info()['column']) == 0 and app.diagnostic_buddy.size == 146
+        root.geometry(f'{px(790)}x{px(400)}')
         app.sources_nav.invoke()
         root.update()
         canvas = app.page.canvas
@@ -64,6 +73,25 @@ def verify_ui():
             monitor.return_value.snapshot = QueueReport(True, 1, 2)
             app.render()
             assert app.source_labels['ComfyUI'][1].cget('text') == '1 running · 2 queued'
+            lm_button = app.source_buttons['LM Studio']
+            with patch('deskbuddy.app.simpledialog.askinteger', return_value=1234), patch(
+                    'deskbuddy.app.LMStudioMonitor') as lm:
+                lm.return_value.status = 'Offline'
+                lm_button.invoke()
+                assert app.source_labels['LM Studio'][1].cget('text') == 'Offline'
+                assert app.model.comfyui_work and app.model.connection_issue is None
+                monitor.return_value.snapshot = QueueReport(True)
+                app.render()
+                assert app.model.connection_issue.service == 'LM Studio'
+                assert app.model.connection_issue.prism_label == 'SERVICE OFFLINE'
+                lm.return_value.status = 'Online'
+                app.render()
+                assert app.model.connection_issue is None
+                assert app.source_labels['LM Studio'][1].cget('text') == 'Online'
+            with patch('deskbuddy.app.simpledialog.askinteger', return_value=0):
+                lm_button.invoke()
+            assert app.source_labels['LM Studio'][1].cget('text') == 'Off'
+            lm.return_value.close.assert_called_once()
         with patch('deskbuddy.app.simpledialog.askinteger', return_value=0):
             origin.invoke()
         origin = app.source_buttons['Codex']
@@ -96,9 +124,33 @@ def verify_ui():
         app.show_section('display')
         app.view_choice.set('Symbol')
         app.choose_view()
-        assert not app.buddy.symbol_view
+        assert app.buddy.symbol_view
+
+        def footer_text(canvas):
+            return [canvas.itemcget(item, 'text') for item in canvas.find_withtag('prism_footer')]
+
+        app.simulate('question')
+        for section, canvas in (('overview', app.buddy), ('diagnostics', app.diagnostic_buddy), ('display', app.display_buddy)):
+            app.show_section(section)
+            app.render()
+            assert canvas.symbol_view
+            assert footer_text(canvas) == ['INPUT TEST', '1 ALERT']
+        app.clear_simulations()
         assert app.display_buddy.symbol_view and app.display_buddy._symbol_images
         app.open_compact()
+        def floating_idle():
+            app.compact_buddy.draw("idle")
+            canvas = app.compact_buddy
+            image = canvas.itemcget(canvas.find_all()[-1], "image")
+            return canvas.tk.call(image, "data", "-format", "png")
+
+        original = floating_idle()
+        app.pet_choice.set(app.pet_entries["robot"])
+        app.choose_pet()
+        assert app.library.selected() == "robot" and floating_idle() != original
+        app.pet_choice.set(app.pet_entries["diogenes"])
+        app.choose_pet()
+        assert floating_idle() == original
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'No internet connection'
         for buddy in (app.display_buddy, app.compact_buddy):
@@ -145,8 +197,8 @@ def verify_ui():
         app.view_choice.set("Character")
         app.choose_view()
         assert len(app.pet.frames("low_idle", px(216))) == 6
-        working = app.pet.frames("low_working", px(216))[0]
         for buddy in (app.display_buddy, app.compact_buddy):
+            working = buddy.pet.frames("low_working", buddy.unit(208 if buddy.prism else 216))[0]
             assert buddy.itemcget(buddy.find_all()[0], "image") == str(working)
         app.clear_simulations()
         app.view_choice.set("Symbol")
@@ -161,13 +213,13 @@ def verify_ui():
         assert any(role == "exhausted_idle" and frame == last_frame for role, _, frame in app.display_buddy._symbol_images)
         app.view_choice.set("Character")
         app.choose_view()
-        frames = app.pet.frames("exhausted_idle", px(216))
+        frames = app.prism_pet.frames("exhausted_idle", app.display_buddy.unit(208))
         assert len(frames) == last_frame + 1 == 17
         assert app.display_buddy.itemcget(app.display_buddy.find_all()[0], "image") == str(frames[-1])
         app.cycle_usage_test()
         assert app.model.mood() == "recovery"
         assert app.compact_status.cget("text") == "Test · Codex usage restored"
-        recovered = app.pet.frames("exhausted", px(216))[0]
+        recovered = app.prism_pet.frames("exhausted", app.display_buddy.unit(208))[0]
         assert app.display_buddy.itemcget(app.display_buddy.find_all()[0], "image") == str(recovered)
         app.cycle_usage_test()
         assert app.model.mood() == "idle"
@@ -313,8 +365,16 @@ def verify_ui():
         minutes = next(widget for widget in widgets if isinstance(widget, ttk.Entry))
         save_sleep = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
         assert minutes.get() == '5' and 'selected' not in enabled.state()
-        preview = next(widget for widget in widgets if isinstance(widget, tk.Canvas) and hasattr(widget, 'photo'))
-        assert preview.photo.width() == preview.photo.height() == 240
+        preview = next(widget for widget in widgets if isinstance(widget, tk.Canvas) and hasattr(widget, 'clock_photo'))
+        assert preview.clock_photo.width() == preview.clock_photo.height() == preview.unit(240)
+        from deskbuddy.idle_clock import ClockOptions
+        app.draw_sample_clock(preview, ClockOptions(placement='main'), 'Working', False, False)
+        assert footer_text(preview) == ['CODEX WORKING']
+        app.draw_sample_clock(preview, ClockOptions(placement='overlay'), 'Input needed', False, False)
+        assert footer_text(preview) == ['INPUT NEEDED', '1 ALERT']
+        assert not preview.find_withtag('prism_clock') and not preview.find_withtag('finished_replies')
+        app.draw_sample_clock(preview, ClockOptions(), 'Idle', True, False)
+        assert not preview.find_all()
         face, font_picker, hands, legend, date = [widget for widget in widgets if isinstance(widget, ttk.Combobox)]
         assert font_picker.get() == 'Bangers'
         face.set('Analog')
@@ -344,6 +404,10 @@ def verify_ui():
         clear = next(w for w in widgets if isinstance(w, ttk.Checkbutton) and
                      w.cget('text') == 'Transparent clock background')
         overlay.invoke()
+        root.after(200, root.quit)
+        root.mainloop()
+        assert clear.instate(('disabled',))
+        next(w for w in widgets if isinstance(w, ttk.Combobox) and w.get() == 'Analog').set('Digital')
         root.after(200, root.quit)
         root.mainloop()
         assert not clear.instate(('disabled',))

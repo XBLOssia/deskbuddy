@@ -121,14 +121,19 @@ reachable, unavailable, or unknown. Service adapters can reuse the built-in
 connection artwork, offline labels and alert priority. The prism receives a
 fixed status label and keeps the current timer and alert counts.
 
-- **ComfyUI.** A read-only loopback watcher uses `GET /queue` to distinguish
-  queued and running jobs and keeps only counts. The prism supports Working,
-  queued count, and Offline. Verify the shape against the user's running
-  server. Finished and error alerts need a way to identify the jobs the user
-  wants to watch. [ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
-- **LM Studio Bionic.** Start with local-server availability, using the
-  OpenAI-compatible `GET /v1/models` and discarding model names. That API only
-  establishes server reachability. Add Working or Finished once a supported
+- **ComfyUI queue watcher (live-tested).** With three real image jobs, the
+  paired prism showed ComfyUI Working with two jobs waiting, then one. The
+  badge cleared while the last job was still running, and the prism returned
+  to Idle after it finished. A second three-job run with Codex working in
+  the regular profile verified the same badge countdown with Codex in front.
+  Offline and recovery have separate sample-response coverage. Per-job
+  Finished and error alerts still need a way to select which jobs to watch.
+  [ComfyUI server routes](https://docs.comfy.org/development/comfyui-server/comms_routes)
+- **LM Studio Bionic.** The optional local-server watcher checks the
+  OpenAI-compatible `GET /v1/models` and discards model names.
+  A live check showed Online in Sources while the buddy stayed Idle.
+  Desktop checks cover an unavailable server, recovery, and ongoing ComfyUI
+  work retaining priority. Working and Finished remain open until a supported
   Bionic activity feed can report runs from the desktop application.
   [LM Studio models endpoint](https://lmstudio.ai/docs/developer/openai-compat/models)
 

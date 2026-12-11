@@ -71,7 +71,7 @@ class IdleClockTests(unittest.TestCase):
                 self.assertEqual(bool(link.clock_status), bool(mode and not supported))
             self.assertEqual(sum(isinstance(c.args[0], bytes) for c in link.exchange.call_args_list), 1)
 
-    def test_transparent_overlay_preserves_symbol_and_yields_to_alert(self):
+    def test_transparent_overlay_preserves_symbol_under_digits(self):
         now = datetime(2026, 12, 9, 10, 8, 24)
         try:
             image, _, _, _ = image_tools()
@@ -79,14 +79,26 @@ class IdleClockTests(unittest.TestCase):
             self.skipTest("Clock artwork requires Pillow.")
         backed = ClockArtwork(ClockOptions(placement="overlay", seconds=True), None)
         clear = ClockArtwork(ClockOptions(placement="overlay", seconds=True, transparent=True), None)
-        for state in ("Working", "Idle"):
-            a = backed.sample(now, state)
-            b = clear.sample(now, state)
-            self.assertNotEqual(a.tobytes(), b.tobytes())
+        self.assertEqual(backed.overlay_tile(now).getchannel("A").getextrema(), (255, 255))
         tile = clear.overlay_tile(now)
         self.assertEqual(tile.getpixel((0, 0))[3], 0)
         self.assertEqual(tile.getchannel("A").getextrema(), (0, 255))
-        self.assertEqual(backed.sample(now, "Input needed").tobytes(), clear.sample(now, "Input needed").tobytes())
+
+    def test_analog_overlay_dims_only_the_icon_and_tracks_the_hands(self):
+        try:
+            image_tools()
+        except ImportError:
+            self.skipTest("Clock artwork requires Pillow.")
+        options = ClockOptions(face="analog", placement="overlay", legend="dive", hands="sword", seconds=True)
+        art = ClockArtwork(options, None)
+        now = datetime(2026, 12, 10, 10, 9, 30)
+        tile = art.overlay_tile(now)
+        self.assertEqual(tile.size, (240, 208))
+        self.assertEqual(tile.getpixel((35, 40)), (0, 0, 0, 148))
+        self.assertEqual(tile.getpixel((120, 13)), (255, 245, 223, 255))
+        self.assertEqual(tile.getpixel((120, 180)), (255, 210, 156, 255))
+        self.assertNotEqual(art.overlay_tile(now.replace(second=45)).getpixel((120, 180)),
+                            tile.getpixel((120, 180)))
 
     def test_artwork_matches_fixed_firmware_layout_and_pose_timing(self):
         try:

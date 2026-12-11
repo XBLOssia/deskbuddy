@@ -66,6 +66,7 @@ bool scheduledBrightness = false, manualOverride = false;
 uint8_t scheduledLevel = 100;
 String scheduledSlot;
 bool symbolView = false;
+bool robotSymbols = false;
 bool usageAnimation = false;
 uint32_t usageStarted = 0;
 uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
@@ -403,8 +404,8 @@ void drawUsageFrame() {
   const uint8_t frame = usageArtworkFrame();
   drawnUsageArt = UINT8_MAX;
   if (symbolView) {
-    const ArtworkFrame &image = usage_symbols[art][frame];
-    if (display.drawPng(image.data, image.size, 16, 0)) drawnUsageArt = art;
+    const ArtworkFrame &image = usage_symbols[robotSymbols][art][frame];
+    if (display.drawPng(image.data, image.size, 16, 0, 0, 0, 0, 0, 4)) drawnUsageArt = art;
     return;
   }
   const ArtworkFrame &pot = usage_pots[art];
@@ -446,9 +447,8 @@ bool drawStatusArtwork(lgfx::LGFXBase &target, const String &shown, StatusRole r
   const bool working = role == WORKING_ART;
   if (symbolView) {
     const uint8_t row = low ? LOW_SYMBOL_MOTION + working : uint8_t(role);
-    const ArtworkFrame &tile = frame ? symbol_poses[row][frame - 1] :
-                               low ? low_symbols[working] : status_symbols[role];
-    if (!target.drawPng(tile.data, tile.size, 16, 0)) return false;
+    const ArtworkFrame &tile = symbol_tiles[robotSymbols][row][frame];
+    if (!target.drawPng(tile.data, tile.size, 16, 0, 0, 0, 0, 0, 4)) return false;
     if (low) drawnLowArtwork = working ? "SYMBOL WORKING" : "SYMBOL IDLE";
   } else {
     const int dx = frame ? status_loops[role].x : 0;
@@ -502,7 +502,7 @@ void drawPet() {
     drawUsageFrame();
   } else {
     const StatusRole role = statusRole(shown);
-    if ((statusLoop || showOverlay()) && (statusSprite.getBuffer() || statusSprite.createSprite(240, 208)) &&
+    if ((statusSprite.getBuffer() || ((symbolView || statusLoop || showOverlay()) && statusSprite.createSprite(240, 208))) &&
         drawStatusLoop(shown, role, statusLoop ? statusArtworkFrame(role, millis()) : 0)) {
       drawFooter();
       return;
@@ -601,13 +601,15 @@ void handleCommand(const String& line) {
   } else if (line == "CLOCK?") {
     Serial.printf("OK %u %u %u %u %u %lld\n", clockShown, clockOffline, idleClock.analog(),
                   idleClock.aperture(), idleClock.drawnFrame(), (long long)idleClock.timeNow());
-  } else if (line.startsWith("CLOCKPIXEL? ")) {
-    const int split = line.indexOf(' ', 12);
-    const String x = line.substring(12, split), y = line.substring(split+1);
-    if (clockShown && split > 12 && x.length() <= 3 && y.length() <= 3 &&
-        digitsOnly(x) && digitsOnly(y) && x.toInt() < 240 && y.toInt() < 240)
-      Serial.printf("OK %04X\n", unsigned(idleClock.pixel(x.toInt(), y.toInt())));
-    else Serial.println("ERR expected a visible clock and coordinates 0-239");
+  } else if (line.startsWith("CLOCKPIXEL? ") || line.startsWith("STATUSPIXEL? ")) {
+    const bool status = line.startsWith("STATUS");
+    const int start = status ? 13 : 12;
+    const int split = line.indexOf(' ', start);
+    const String x = line.substring(start, split), y = line.substring(split+1);
+    if ((status ? !clockShown && drawnStatusFrame != UINT8_MAX && statusSprite.getBuffer() : clockShown) && split > start && x.length() <= 3 && y.length() <= 3 &&
+        digitsOnly(x) && digitsOnly(y) && x.toInt() < 240 && y.toInt() < (status ? 208 : 240))
+      Serial.printf("OK %04X\n", unsigned(status ? statusSprite.readPixel(x.toInt(), y.toInt()) : idleClock.pixel(x.toInt(), y.toInt())));
+    else Serial.println("ERR requested frame or coordinates unavailable");
   } else if (line == "CLOCKWAIT?") {
     const uint32_t now = millis();
     Serial.printf("OK %u %lu %u %u %u %u\n", idleClock.minutes(), (unsigned long)(now-idleSince),
@@ -691,6 +693,7 @@ void setup() {
   prefs.begin("deskbuddy", false);
   pinMode(BACKLIGHT_PIN, OUTPUT); digitalWrite(BACKLIGHT_PIN, LOW);
   brightness = prefs.getUChar("brightness", 100);
+  robotSymbols = prefs.getBool("robotIcons", false);
   symbolView = prefs.getUChar("view", 0) == 1;
   if (brightness > 100) brightness = 100;
   loadSchedule();
@@ -725,13 +728,34 @@ void loop() {
     client = server.available();
     if (client) { incoming = ""; clientStarted = millis(); }
   }
-  if (idleClock.uploading()) idleClock.receive(client);
+  if (idleClock.uploading()) {
+    idleClock.receive(client);
+    if (!idleClock.uploading()) overlayTick = -1;
+  }
   while (!idleClock.uploading() && client && client.available() && millis() - clientStarted <= 2000) {
     char c = client.read();
     if (c == '\n') {
       int tab = incoming.indexOf('\t');
       String key = prefs.getString("key", "");
       bool paired = tab == 32 && key.length() == 32 && incoming.substring(0, tab) == key;
+      if (paired && incoming.startsWith("SYMBOLS\t", tab+1)) {
+        const String command = incoming.substring(tab+9);
+        const int split = command.indexOf('\t');
+        const String pack = command.substring(0, split);
+        bool valid = split > 0 && (pack == "robot" || pack == "diogenes") &&
+                     command.length() == split+2 && command[split+1] >= '0' && command[split+1] <= '3';
+        if (valid) {
+          const bool next = pack == "robot";
+          const uint8_t legend = command[split+1]-'0';
+          if (next != robotSymbols && !prefs.putBool("robotIcons", next)) valid = false;
+          if (valid && (robotSymbols != next || idleClock.overlayLegend != legend)) {
+            robotSymbols = next;
+            idleClock.overlayLegend = legend;
+            drawPet();
+          }
+        }
+        client.println(valid ? "OK SYMBOLS" : "ERR"); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.startsWith("CLOCK ", tab+1)) {
         String action = incoming.substring(tab+7);
         const char *reply = "ERR";

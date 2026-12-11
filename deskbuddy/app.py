@@ -27,6 +27,7 @@ from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
 from .codex_usage import UsageMonitor, UsageProbe, UsageReading, UsageTransition
 from .comfyui import DEFAULT_PORT as COMFYUI_DEFAULT_PORT, ComfyUIMonitor
+from .lm_studio import DEFAULT_PORT as LM_STUDIO_DEFAULT_PORT, LMStudioMonitor
 from .connection_icons import draw_connection_icon
 from .connectivity import NetworkMonitor, connection_issue
 from .google_calendar import GoogleCalendarSync
@@ -35,9 +36,10 @@ from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
 from .prism import MAX_QUEUED_JOBS, PrismLink, countdown_snapshot, display_snapshot, load_pairing
+from .prism_preview import draw_footer, screen_mode
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
-from .sprites import STATUS_LOOPS, PetAppearance, PetSpriteSheet, closing_frame, status_frame
+from .sprites import STATUS_LOOPS, PetAppearance, PetSpriteSheet, PetStatusFrames, closing_frame, status_frame
 from .symbols import draw_symbol, exhausted_frame_ms, recovery_frame_ms
 from .system_load import CORE_BUSY, CPU_BUSY, GPU_BUSY, LoadMonitor
 from .startup import set_startup_enabled, startup_enabled
@@ -128,15 +130,16 @@ def button(parent, text, command, primary=False, **kwargs):
 class Buddy(tk.Canvas):
     """Original vector artwork at the target prism's 240-by-240 resolution."""
 
-    def __init__(self, parent, pet=None, *, overview=False):
-        super().__init__(parent, width=px(240), height=px(240), bg="#0e2027", bd=0,
+    def __init__(self, parent, pet=None, *, prism=False):
+        super().__init__(parent, width=px(240), height=px(240), bg="black" if prism else "#0e2027", bd=0,
                          highlightthickness=1, highlightbackground=EDGE, takefocus=False)
         self.pet = pet
+        self.symbol_pack = "robot" if pet is None else "diogenes"
         self.symbol_view = False
         self.animation_key = None
         self.animation_start = 0
         self.usage_in_motion = False
-        self.overview = overview
+        self.prism = prism
         self.size = 240
 
     def resize(self, size):
@@ -146,6 +149,34 @@ class Buddy(tk.Canvas):
 
     def unit(self, value):
         return px(value * self.size / 240)
+
+    def draw_prism(self, snapshot, mood, animate, artwork, mode, clock, queued, load, *, offline=False):
+        if mode in ("status", "overlay"):
+            self.draw(mood, animate, **artwork)
+        else:
+            self.delete("all")
+            self.usage_in_motion = False
+        if mode == "blank":
+            return
+        if mode in ("main", "clock", "overlay"):
+            from PIL import ImageTk
+            now = datetime.now()
+            if mode == "overlay":
+                tile = clock.overlay_tile(now)
+                x, y = (0, 0) if clock.analog else (15, 33 if queued else 18)
+            else:
+                tile = clock.preview(now, motion=animate, offline=offline)
+                x = y = 0
+            size = self.unit(tile.width), self.unit(tile.height)
+            if size != tile.size:
+                tile = tile.resize(size, image_tools()[0].Resampling.NEAREST)
+            self.clock_photo = ImageTk.PhotoImage(tile, master=self)
+            self.create_image(self.unit(x), self.unit(y), anchor="nw", image=self.clock_photo, tags="prism_clock")
+        self.draw_reply_badge(snapshot[5])
+        if mode != "clock":
+            self.draw_queued_jobs(queued)
+            self.draw_load_badges(load)
+            draw_footer(self, snapshot, mode, offline=offline)
 
     def draw_reply_badge(self, count):
         if not count:
@@ -162,9 +193,10 @@ class Buddy(tk.Canvas):
         if not count:
             return
         count_label = str(count) if count < 100 else "99+"
-        self.create_rectangle(self.unit(4), self.unit(4), self.unit(59), self.unit(30), fill=BG, outline=BLUE)
+        color = "#00ffff" if self.prism else BLUE
+        self.create_rectangle(self.unit(4), self.unit(4), self.unit(59), self.unit(30), fill="black", outline=color)
         self.create_text(self.unit(31), self.unit(17), text=f"Q {count_label}",
-                         font=(FONT, max(7, round(10 * self.size / 240)), "bold"), fill=BLUE)
+                         font=(FONT, max(7, round(10 * self.size / 240)), "bold"), fill=color)
 
     def draw_load_badges(self, flags):
         cpu = "CPU" if flags & CPU_BUSY else "CPU 1" if flags & CORE_BUSY else ""
@@ -172,14 +204,15 @@ class Buddy(tk.Canvas):
             if not text:
                 continue
             tags = ("load_badge", "cpu_load" if left == 4 else "gpu_load")
-            self.create_rectangle(self.unit(left + 3), self.unit(214), self.unit(left + 47), self.unit(235),
+            y = 185 if self.prism else 214
+            self.create_rectangle(self.unit(left + 3), self.unit(y), self.unit(left + 47), self.unit(y+21),
                                   fill=BG, outline=AMBER, width=px(2), tags=tags)
-            for pin in (220, 229):
+            for pin in (y+6, y+13):
                 self.create_line(self.unit(left), self.unit(pin), self.unit(left + 50), self.unit(pin),
                                  fill=AMBER, tags=tags)
-            self.create_rectangle(self.unit(left + 5), self.unit(216), self.unit(left + 45), self.unit(233),
+            self.create_rectangle(self.unit(left + 5), self.unit(y+2), self.unit(left + 45), self.unit(y+19),
                                   fill=BG, outline=BG, tags=tags)
-            self.create_text(self.unit(left + 25), self.unit(224), text=text,
+            self.create_text(self.unit(left + 25), self.unit(y+10), text=text,
                              font=(FONT, max(7, round(9 * self.size / 240)), "bold"), fill=AMBER, tags=tags)
 
     def draw(self, mood, animate=False, *, low_usage=False, closed_working=False, connection=None):
@@ -194,7 +227,8 @@ class Buddy(tk.Canvas):
             self.animation_start = now
             self.animation_key = animation_key
         if connection:
-            draw_connection_icon(self, connection.icon, px(self.size))
+            draw_connection_icon(self, connection.icon, self.unit(208 if self.prism else 240),
+                                 offset_x=self.unit(16) if self.prism else 0)
             return
         elapsed = now - self.animation_start
         tick = int(elapsed * 6)
@@ -211,7 +245,8 @@ class Buddy(tk.Canvas):
                 self.usage_in_motion = animate and frame < len(frame_ms)
                 if recovering:
                     frame = len(frame_ms) - frame
-            draw_symbol(self, look, size=px(self.size), frame=frame)
+            draw_symbol(self, look, size=px(self.size), frame=frame,
+                        pack=self.symbol_pack)
             return
         dx, dy = STATUS_LOOPS[mood][2:] if loop_frame else (0, 0)
         sign_step = closing_frame(elapsed, 6) if animate else 5
@@ -220,7 +255,8 @@ class Buddy(tk.Canvas):
                 look = "exhausted"
             custom_skin = isinstance(self.pet, PetAppearance) and look in self.pet.skins
             needs_sign = mood == "exhausted" and not custom_skin
-            frames = self.pet.frames(look if custom_skin else ("idle" if usage_scene else mood), self.unit(216))
+            frames = self.pet.frames(look if custom_skin else ("idle" if usage_scene else mood),
+                                     self.unit(208 if self.prism else 216))
             bundled = isinstance(self.pet, PetAppearance) and self.pet.base.path == (
                 asset_root() / "assets" / "pets" / "diogenes" / "spritesheet.png")
             if usage_scene and custom_skin:
@@ -240,11 +276,12 @@ class Buddy(tk.Canvas):
                 frame = loop_frame if mood == "idle" and len(frames) > 1 else 0
             else:
                 frame = tick % len(frames) if animate else 0
-            self.create_image(self.unit(120 + dx if bundled else 120), self.unit(120 + dy if bundled else 120), image=frames[frame])
+            center_y = 104 if self.prism else 120
+            self.create_image(self.unit(120 + dx if bundled else 120), self.unit(center_y + dy if bundled else center_y), image=frames[frame])
             # Status decoration belongs to this app, not to the pet's skin/face.
             tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
                     "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
-            if not self.overview:
+            if not self.prism:
                 self.create_rectangle(self.unit(3), self.unit(3), self.unit(237), self.unit(237), outline=tint, width=px(2))
             if needs_sign:
                 self.draw_closed_sign(sign_step)
@@ -309,6 +346,8 @@ class App:
         self.root, self.state_path = root, Path(state_path)
         self.message = "Changes to the timer are saved on this PC."
         bundled = asset_root() / "assets" / "pets" / "diogenes" / "appearance.json"
+        self.prism_pet = PetAppearance(root, bundled)
+        self.prism_pet.skins["idle"] = PetStatusFrames(root, bundled.parent / "skins/default.png")
         self.library = PetLibrary(root, self.state_path.parent / "pets", bundled)
         self.selected_pet = None
         if pet_config or pet_sheet or pet_config is False:
@@ -340,7 +379,8 @@ class App:
         self.calendar_window = None
         self.idle_display_window = None
         self.clock_error = ""
-        self.preview_clock_key = None
+        self.preview_idle_key = None
+        self.preview_idle_since = time.monotonic()
         self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
                               if sys.platform == "win32" else None)
         self.name_listener = None
@@ -363,6 +403,7 @@ class App:
         self.connection_preview = None
         self.load_monitor = LoadMonitor()
         self.comfyui_monitor = ComfyUIMonitor(self.model.comfyui_port) if self.model.comfyui_port else None
+        self.lm_studio_monitor = LMStudioMonitor(self.model.lm_studio_port) if self.model.lm_studio_port else None
         self.load_preview = None
         self.live_usage_transition = UsageTransition()
         self.test_usage_transition = UsageTransition()
@@ -473,6 +514,8 @@ class App:
         self.build_sources(self.sections["sources"])
         self.build_prism(self.sections["prism"])
         self.build_diagnostics(self.sections["diagnostics"])
+        self.prism_previews = {"overview": self.buddy, "display": self.display_buddy,
+                               "diagnostics": self.diagnostic_buddy}
         self.footer = label(shell, self.message, 9, MUTED, anchor="w", justify="left", wraplength=700)
         self.footer.grid(row=1, column=0, sticky="ew")
         self.show_section("overview")
@@ -511,11 +554,10 @@ class App:
         self.pet_card.config(bg="#172e35")
         self.prism_connection = button(self.pet_card, "Prism", self.show_prism, anchor="w", padx=8, pady=2)
         self.prism_connection.pack(fill="x")
-        self.buddy = Buddy(self.pet_card, self.pet, overview=True)
-        self.buddy.configure(bg=self.pet_card.cget("bg"), highlightthickness=0)
+        self.buddy = self.make_prism_preview(self.pet_card)
         self.buddy.bind("<Button-1>", self.open_reply_badge)
         self.buddy.pack()
-        self.pet_name = label(self.pet_card, size=17, bold=True, justify="center", wraplength=400)
+        self.pet_name = label(self.pet_card, "Prism preview", size=17, bold=True, justify="center", wraplength=400)
         self.pet_name.pack(fill="x")
         self.buddy_status = label(self.pet_card, size=11, color=MUTED, justify="center", wraplength=390)
         self.buddy_status.pack(fill="x", pady=(2, 0))
@@ -652,7 +694,7 @@ class App:
                                        values=('Character', 'Symbol'), state='readonly', width=24)
         self.view_select.pack(fill='x')
         self.view_select.bind('<<ComboboxSelected>>', self.choose_view)
-        label(left, 'Prism status art uses bundled Diogenes. The idle clock uses your selected pet.',
+        label(left, 'Symbol view uses the selected icon pack. Character view uses Diogenes. The clock uses your selected pet.',
               9, MUTED, wraplength=265, justify='left').pack(anchor='w', pady=(3, 0))
         label(left, "PET", 10, MINT, True).pack(anchor="w", pady=(12, 3))
         self.pet_choice = tk.StringVar()
@@ -677,8 +719,7 @@ class App:
                        bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD,
                        activeforeground=TEXT, font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
         label(left, "Prism preview", 10, MUTED, True).pack(anchor="w", pady=(10, 3))
-        self.display_buddy = Buddy(left, self.pet)
-        self.display_buddy.symbol_view = self.view_mode == "symbol"
+        self.display_buddy = self.make_prism_preview(left)
         self.display_buddy.bind("<Button-1>", self.open_reply_badge)
         self.display_buddy.pack(anchor="w")
 
@@ -712,7 +753,8 @@ class App:
         self.source_thread_id = None
         for index, (name, action) in enumerate((
             ("Codex", self.open_codex_activity), ("Google Calendar", self.open_google_calendar),
-            ("ComfyUI", self.configure_comfyui), ("Name alerts", self.open_name_alerts),
+            ("ComfyUI", self.configure_comfyui), ("LM Studio", self.configure_lm_studio),
+            ("Name alerts", self.open_name_alerts),
         )):
             row = index * 3 + 1
             label(panel, name, 11, bold=True).grid(row=row, column=0, sticky="w", pady=(5, 0))
@@ -727,7 +769,7 @@ class App:
                 configure.config(state="disabled")
             self.source_labels[name] = (summary, status)
             self.source_buttons[name] = configure
-            if index < 3:
+            if name != "Name alerts":
                 tk.Frame(panel, bg=EDGE, height=1).grid(row=row+2, column=0, columnspan=3,
                                                         sticky="ew", pady=(5, 0))
         def resize(event):
@@ -748,7 +790,7 @@ class App:
         origin = self.source_buttons[name]
         origin.focus_set()
         window = action()
-        if window is None:  # The ComfyUI port prompt is modal.
+        if window is None:  # Local port prompts are modal.
             origin.focus_set()
             return
         self.source_windows[name] = window
@@ -790,17 +832,32 @@ class App:
             ("Codex", target, codex_status),
             ("Google Calendar", f"{count} calendar{'s' if count != 1 else ''} selected", calendar_status),
             ("ComfyUI", f"Local queue · port {self.model.comfyui_port}" if queue else "Local queue", queue_status),
+            ("LM Studio", f"Local server · port {self.model.lm_studio_port}" if self.lm_studio_monitor else "Local server",
+             self.lm_studio_monitor.status if self.lm_studio_monitor else "Off"),
             ("Name alerts", self.name_settings.device, self.name_listener.status if self.name_listener else "Off"),
         ):
             description, indicator = self.source_labels[name]
             if description.cget("text") != summary:
                 description.config(text=summary)
             if indicator.cget("text") != status:
-                indicator.config(text=status, fg=AMBER if status in ("Offline", "Unavailable") else TEXT)
+                indicator.config(text=status, fg=AMBER if status in ("Offline", "Unavailable", "Access restricted") else TEXT)
 
     def build_diagnostics(self, diagnostics):
         diagnostics.columnconfigure(0, weight=1)
-        tests = self.card(diagnostics, row=0, column=0, sticky="ew")
+        preview = self.card(diagnostics, row=0, column=1, sticky="n")
+        label(preview, "Prism preview", 10, MUTED, True).pack(anchor="w", pady=(0, 5))
+        self.diagnostic_buddy = self.make_prism_preview(preview)
+        self.diagnostic_buddy.pack()
+        self.diagnostic_buddy.bind("<Button-1>", self.open_reply_badge)
+        tests = self.card(diagnostics, row=0, column=0, sticky="new")
+
+        def layout(event):
+            wide = event.width >= tests.winfo_reqwidth() + px(285)
+            preview.grid_configure(row=0, column=1 if wide else 0, sticky="n" if wide else "w")
+            tests.grid_configure(row=0 if wide else 1, column=0)
+            self.diagnostic_buddy.resize(240 if wide else 146)
+
+        diagnostics.bind("<Configure>", layout)
         label(tests, "TRY THE SIGNALS", 10, BLUE, True).pack(anchor="w")
         signals = tk.Frame(tests, bg=CARD)
         signals.pack(fill="x", pady=(10, 0))
@@ -862,7 +919,6 @@ class App:
         self.pet_entries = self.library.entries()
         self.pet_select["values"] = list(self.pet_entries.values())
         self.pet_choice.set(self.pet_entries.get(self.selected_pet, "Command-line pet (temporary)"))
-        self.pet_name.config(text=self.pet_choice.get())
         self.delete_pet_button.config(state="normal" if self.selected_pet not in (None, "robot", "diogenes") else "disabled")
 
     def choose_view(self, event=None):
@@ -878,7 +934,8 @@ class App:
             messagebox.showerror('Could not save prism view', str(exc), parent=self.root)
             return
         self.view_mode = mode
-        self.display_buddy.symbol_view = mode == 'symbol'
+        for preview in self.prism_previews.values():
+            preview.symbol_view = mode == 'symbol'
         if self.compact is not None:
             self.compact_buddy.symbol_view = mode == 'symbol'
         if self.prism:
@@ -1065,7 +1122,8 @@ class App:
         if self.idle_display_window is not None and self.idle_display_window.winfo_exists():
             self.idle_display_window.lift()
             return
-        self.idle_display_window = open_idle_clock_window(self.root, self.model, lambda: self.pet, self.save_prism_idle)
+        self.idle_display_window = open_idle_clock_window(self.root, self.model, self.save_prism_idle,
+                                                         self.make_prism_preview, self.draw_sample_clock)
 
     def save_prism_idle(self, sleep, minutes, options):
         model = self.model
@@ -1081,6 +1139,7 @@ class App:
         self.clock_error = ""
         if not self.prism:
             return
+        self.prism.set_symbol_style("robot" if self.pet is None else "diogenes", self.model.idle_clock.legend)
         minutes = self.model.prism_idle_minutes
         if self.model.prism_idle_sleep:
             self.prism.set_idle_sleep(minutes)
@@ -1098,35 +1157,36 @@ class App:
             else:
                 self.prism.set_idle_clock(minutes, artwork, placement=options.placement, transparent=options.transparent)
 
-    def draw_display_clock(self, mood, queued, caption, timer):
-        options = self.model.idle_clock
-        overlay = options.placement == "overlay"
-        if mood not in ("idle", "working") or options.placement == "idle" or (overlay and self.view_mode != "symbol"):
-            return
+    def make_prism_preview(self, parent):
+        canvas = Buddy(parent, self.prism_pet, prism=True)
+        canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
+        canvas.symbol_view = self.view_mode == "symbol"
+        return canvas
+
+    def preview_clock_art(self, options, owner):
         key = options, self.pet
-        if self.preview_clock_key != key:
+        if getattr(owner, "preview_clock_key", None) != key:
             try:
-                self.preview_clock = ClockArtwork(options, self.pet)
+                owner.preview_clock = ClockArtwork(options, self.pet)
             except (OSError, ImportError, ValueError):
-                self.preview_clock = None
-            self.preview_clock_key = key
-        if not self.preview_clock:
-            return
-        from PIL import ImageTk
-        canvas = self.display_buddy
-        now = datetime.now()
-        if overlay:
-            image = self.preview_clock.overlay_tile(now)
-            x, y = 15, 33 if queued else 18
-        else:
-            image = self.preview_clock.preview(now, motion=not self.model.reduced_motion)
-            x = y = 0
-        image = image.resize((px(image.width), px(image.height)), image_tools()[0].Resampling.NEAREST)
-        canvas.clock_photo = ImageTk.PhotoImage(image, master=canvas)
-        canvas.create_image(px(x), px(y), image=canvas.clock_photo, anchor="nw")
-        canvas.create_text(px(5), px(238), text=caption, anchor="sw", fill=TEXT, font=(FONT, 8))
-        if self.started:
-            canvas.create_text(px(235), px(238), text=clock_text(timer), anchor="se", fill=AMBER, font=(FONT, 9))
+                owner.preview_clock = None
+            owner.preview_clock_key = key
+        return owner.preview_clock
+
+    def draw_sample_clock(self, canvas, options, activity, sleep, offline):
+        state, mood = {"Idle": ("IDLE", "idle"), "Working": ("CODEX WORKING", "working"),
+                       "Input needed": ("INPUT NEEDED", "attention")}[activity]
+        canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
+        canvas.symbol_view = self.view_mode == "symbol"
+        after_delay = options.placement == "idle"
+        if after_delay:
+            state, mood = "IDLE", "idle"
+        mode = screen_mode(state, options.placement, canvas.symbol_view, after_delay, sleep)
+        clock = self.preview_clock_art(options, canvas) if mode in ("overlay", "main", "clock") else None
+        if clock is None and mode in ("overlay", "main", "clock"):
+            raise ValueError("Clock artwork unavailable")
+        canvas.draw_prism((state, "N", 0, 0, int(state == "INPUT NEEDED"), 0), mood,
+                          not self.model.reduced_motion, {}, mode, clock, 0, 0, offline=offline)
 
     def open_brightness_schedule(self):
         window = tk.Toplevel(self.root)
@@ -1352,10 +1412,11 @@ class App:
     def apply_pet(self, key):
         pet = self.library.select(key)
         self.selected_pet, self.pet = key, pet
-        self.buddy.pet = pet
-        self.display_buddy.pet = pet
         if self.compact is not None:
             self.compact_buddy.pet = pet
+            self.compact_buddy.symbol_pack = "robot" if pet is None else "diogenes"
+        for preview in self.prism_previews.values():
+            preview.symbol_pack = "robot" if pet is None else "diogenes"
         self.update_pet_choices()
         self.sync_prism_idle()
         self.render()
@@ -1486,6 +1547,19 @@ class App:
                 self.comfyui_monitor.close()
             self.model.comfyui_port = port
             self.comfyui_monitor = ComfyUIMonitor(port) if port else None
+            self.changed()
+
+    def configure_lm_studio(self):
+        port = simpledialog.askinteger(
+            "LM Studio watcher", "Enter the local LM Studio port. Enter 0 to turn the watcher off.",
+            parent=self.root, initialvalue=self.model.lm_studio_port or LM_STUDIO_DEFAULT_PORT,
+            minvalue=0, maxvalue=65535,
+        )
+        if port is not None and port != self.model.lm_studio_port:
+            if self.lm_studio_monitor:
+                self.lm_studio_monitor.close()
+            self.model.lm_studio_port = port
+            self.lm_studio_monitor = LMStudioMonitor(port) if port else None
             self.changed()
 
     def microphone_status(self):
@@ -1791,6 +1865,9 @@ class App:
         working = bool(self.model.counts()[0] or self.model.timer.running)
         if comfyui and not working:
             services["ComfyUI"] = comfyui.reachable
+        if self.lm_studio_monitor and not working and not self.model.comfyui_work:
+            services["LM Studio"] = {"Online": True, "Offline": False, "Unavailable": False}.get(
+                self.lm_studio_monitor.status)
         if self.connection_preview:
             internet = self.connection_preview != "network"
             services["Codex"] = False
@@ -1837,10 +1914,11 @@ class App:
         mood = self.model.mood(attention)
         load_flags = self.load_monitor.flags if self.load_preview is None else self.load_preview
         low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
+        snapshot = display_snapshot(self.model, self.started, attention, timer_value=value)
         if self.prism:
             self.prism_connection.config(text=f"Prism · {self.prism.status}  ›")
             self.prism.set_usage_animation(not self.model.reduced_motion)
-            self.prism.set_snapshot(display_snapshot(self.model, self.started, attention, timer_value=value),
+            self.prism.set_snapshot(snapshot,
                                     countdown=countdown_snapshot(self.model), load_flags=load_flags,
                                     queued_jobs=min(MAX_QUEUED_JOBS, queued_jobs))
             extra = self.schedule_error or self.schedule_target_text
@@ -1852,6 +1930,9 @@ class App:
                 lines.append(extra)
             if self.model.prism_idle_sleep and self.prism.idle_sleep_supported is False:
                 lines.append("Auto-sleep requires newer prism firmware.")
+            if self.prism.symbols_supported is False and (self.pet is None or
+                    self.model.idle_clock.placement == "overlay" and self.model.idle_clock.face == "analog"):
+                lines.append("Pet symbols and analog overlays require newer prism firmware.")
             clock_status = self.clock_error or self.prism.clock_status
             if isinstance(clock_status, str) and clock_status:
                 lines.append(clock_status)
@@ -1905,7 +1986,7 @@ class App:
                      tuple((k, v.turn, v.status) for k, v in self.model.sessions.items()))
         if signature != self.last_render:
             self.dismiss_button.config(state="normal" if any(alert.dismissible for alert in queue) else "disabled")
-            self.buddy_status.config(text=buddy_caption, fg=AMBER if usage or issue else TEXT)
+            self.buddy_status.config(text="\n".join((usage, *notes) if usage and usage == status else notes), fg=AMBER if usage or issue else TEXT)
             self.alert_count.config(text=pending)
             self.alert_nav.config(text=f"Alerts ({total})" if total else "Alerts")
             working, waiting, replies = self.model.counts()
@@ -1957,16 +2038,22 @@ class App:
         artwork = {"low_usage": low_usage and (working or not self.model.comfyui_work),
                    "closed_working": self.model.usage_closed_working,
                    "connection": issue if mood == "connection" else None}
-        self.buddy.draw(mood, not self.model.reduced_motion, **artwork)
-        self.buddy.draw_reply_badge(len(parked))
-        self.buddy.draw_queued_jobs(queued_jobs)
-        self.buddy.draw_load_badges(load_flags)
-        if self.active_section == "display":
-            self.display_buddy.draw(mood, not self.model.reduced_motion, **artwork)
-            self.draw_display_clock(mood, queued_jobs, status, shown)
-            self.display_buddy.draw_reply_badge(len(parked))
-            self.display_buddy.draw_queued_jobs(queued_jobs)
-            self.display_buddy.draw_load_badges(load_flags)
+        # The device resets its idle delay on display changes, except for read receipts.
+        state, phase, seconds, fraction, count, replies = snapshot
+        options = self.model.idle_clock
+        idle_key = (state, phase, seconds, fraction, count - replies, load_flags, queued_jobs,
+                    self.view_mode, self.model.prism_idle_sleep, self.model.prism_idle_minutes)
+        if self.preview_idle_key != idle_key:
+            self.preview_idle_since = time.monotonic()
+            self.preview_idle_key = idle_key
+        quiet = state == "IDLE" and count == replies and not load_flags and not queued_jobs
+        idle_due = quiet and time.monotonic() - self.preview_idle_since >= 60 * self.model.prism_idle_minutes
+        mode = screen_mode(state, options.placement, self.view_mode == "symbol", idle_due, self.model.prism_idle_sleep)
+        clock = self.preview_clock_art(options, self) if mode in ("overlay", "main", "clock") else None
+        if clock is None and mode in ("main", "clock", "overlay"):
+            mode = "status"
+        canvas = self.prism_previews.get(self.active_section, self.buddy)
+        canvas.draw_prism(snapshot, mood, not self.model.reduced_motion, artwork, mode, clock, queued_jobs, load_flags)
         self.sync_alert_queue(attention)
         if self.compact is not None:
             self.compact_buddy.draw(mood, not self.model.reduced_motion, **artwork)
@@ -2128,8 +2215,8 @@ class App:
             self.update_calendar_notices(datetime.now(timezone.utc))
         self.update_brightness_schedule()
         self.render()
-        moving = (self.buddy.usage_in_motion or (self.active_section == "display" and self.display_buddy.usage_in_motion)
-                  or (self.compact is not None and self.compact_buddy.usage_in_motion))
+        preview = self.prism_previews.get(self.active_section, self.buddy)
+        moving = preview.usage_in_motion or (self.compact is not None and self.compact_buddy.usage_in_motion)
         self.root.after(35 if moving else 200, self.refresh)
 
     def close(self):
@@ -2142,6 +2229,8 @@ class App:
             self.comfyui_monitor.close()
         if self.tray:
             self.tray.close()
+        if self.lm_studio_monitor:
+            self.lm_studio_monitor.close()
         self.stop_activity_receiver()
         if self.name_listener:
             self.name_listener.stop()

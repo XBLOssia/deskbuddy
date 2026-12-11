@@ -25,10 +25,10 @@ def icon_strokes(icon, background):
     yield slash, 7, SLASH
 
 
-def draw_connection_icon(canvas, icon, size):
+def draw_connection_icon(canvas, icon, size, *, offset_x=0):
     scale = size * .008
     origin = size * .10
     for points, width, color in icon_strokes(icon, canvas.cget("bg")):
-        coordinates = tuple(origin + value * scale for point in points for value in point)
+        coordinates = tuple(v for x, y in points for v in (offset_x + origin + x * scale, origin + y * scale))
         canvas.create_line(*coordinates, width=width * scale, fill=color,
                            capstyle="round", joinstyle="round", tags="connection_icon")

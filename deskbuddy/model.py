@@ -99,6 +99,7 @@ class Model:
         self.seen_codex_turns: set[tuple[str, str]] = set()
         self.codex_usage = None
         self.comfyui_port = 0
+        self.lm_studio_port = 0
         self.comfyui = None
         self.connection_issue = None
         self.usage_closed_working = False
@@ -378,7 +379,7 @@ class Model:
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes,
                 "idle_clock": asdict(self.idle_clock),
-                "comfyui_port": self.comfyui_port}
+                "comfyui_port": self.comfyui_port, "lm_studio_port": self.lm_studio_port}
 
     @classmethod
     def restore(cls, data, clock=None, *, timer_clock=None):
@@ -442,6 +443,10 @@ class Model:
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("Invalid ComfyUI port")
         model.comfyui_port = port
+        lm_port = data.get("lm_studio_port", 0)
+        if type(lm_port) is not int or not 0 <= lm_port <= 65535:
+            raise ValueError("Invalid LM Studio port")
+        model.lm_studio_port = lm_port
         model.tick()
         return model
 

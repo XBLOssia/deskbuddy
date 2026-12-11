@@ -44,6 +44,7 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
   the calendars you pick. See [Google Calendar setup](docs/PROTOTYPE.md#google-calendar-sync).
 - **Sources → ComfyUI → Configure…** reads local workflow activity and shows a
   separate queued-job count. See [ComfyUI setup](docs/PROTOTYPE.md#comfyui-watcher).
+- **Sources → LM Studio → Configure…** monitors availability of a local LM Studio server.
 - **Sources → Codex → Configure…** selects one thread, a project, or a Windows profile for the local
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
 - Codex usage warnings show when the signed-in account is near a limit.

@@ -9,6 +9,7 @@ import time
 
 from .paths import asset_root, data_root
 from .sprites import ROW_FRAMES, frame_box
+from .symbols import TILE_SIZE, motion_path, sprite_path
 
 
 FONTS = {"bangers": "Bangers", "sans": "Sans serif", "serif": "Serif", "segments": "Seven-segment"}
@@ -189,23 +190,27 @@ def digits(key, dimensions, color, background):
 
 
 def pet_tiles(pet_source, analog):
-    images, draws, _, ops = image_tools()
+    images, _, _, ops = image_tools()
     base = getattr(pet_source, "base", pet_source)
     sheet = None
     if base is not None:
         with images.open(base.path) as source:
             sheet = source.convert("RGBA")
+    else:
+        with images.open(sprite_path("idle", "robot")) as rest, images.open(motion_path("robot")) as motion:
+            idle_faces = [rest.convert("RGBA")]
+            for column in range(2):
+                x = column*TILE_SIZE
+                idle_faces.append(motion.crop((x, 0, x+TILE_SIZE, TILE_SIZE)).convert("RGBA"))
+        for face in idle_faces:
+            # Pure black is the area outside the case in the symbol artwork.
+            face.putalpha(face.convert("L").point(lambda value: 255 if value else 0))
     tiles = []
     for i in range(ROW_FRAMES[4]):
         tile = images.new("RGBA", PET)
         if sheet is None:
-            draw = draws.Draw(tile)
             lift = (0, 5, 10, 5, 0)[i]
-            draw.rounded_rectangle((11, 27-lift, 48, 56-lift), radius=8, fill=RIM, outline=SECONDARY, width=2)
-            draw.line((29, 21-lift, 29, 27-lift), fill=SECONDARY, width=2)
-            draw.ellipse((18, 36-lift, 23, 41-lift), fill=PRIMARY)
-            draw.ellipse((36, 36-lift, 41, 41-lift), fill=PRIMARY)
-            draw.line((24, 48-lift, 35, 48-lift), fill=SECONDARY, width=2)
+            tile.alpha_composite(idle_faces[(0, 2, 2, 2, 1)[i]], ((PET[0]-TILE_SIZE)//2, PET[1]-TILE_SIZE-lift))
         else:
             cell = sheet.crop(frame_box(4, i))
             lift = 0
@@ -261,6 +266,8 @@ class ClockArtwork:
 
     def overlay_tile(self, now):
         image, _, _, _ = image_tools()
+        if self.analog:
+            return self.analog_overlay(now)
         tile = image.new("RGBA", (116 if self.options.seconds else 91, 33),
                          (0, 0, 0, 0) if self.options.transparent else BG)
         x = 2
@@ -275,26 +282,37 @@ class ClockArtwork:
             x += src.width//step
         return tile
 
-    def sample(self, now, activity, *, offline=False, motion=True):
-        """Preview the same clock placement over a sample prism state."""
+    def analog_overlay(self, now):
         image, draws, _, _ = image_tools()
-        overlay = self.options.placement == "overlay"
-        if activity == "Input needed" or overlay:
-            role = {"Input needed": "attention", "Idle": "idle", "Working": "working"}[activity]
-            screen = image.new("RGB", (SIZE, SIZE))
-            with image.open(asset_root() / "assets/pets/diogenes/symbols" / (role+".png")) as source:
-                icon = source.convert("RGBA").resize((208, 208), image.Resampling.NEAREST)
-            screen.paste(icon, (16, 0), icon)
-            if activity != "Input needed":
-                tile = self.overlay_tile(now)
-                screen.paste(tile, (15, 18), tile)
-        else:
-            screen = self.preview(now, offline=offline, motion=motion)
-        draw = draws.Draw(screen)
-        draw.text((5, 225), activity, font=clock_font("sans", 12), fill=PRIMARY)
-        draw.rectangle((212, 6, 235, 23), fill=(80, 225, 113), outline="#10251a", width=2)
-        draw.line(((214, 9), (224, 16), (233, 9)), fill="#10251a", width=2)
-        return screen
+        tile = image.new("RGBA", (240, 208), (0, 0, 0, 148))
+        draw = draws.Draw(tile)
+        x, y, _ = DIAL
+        opts = self.options
+        font = clock_font("sans", 14)
+        if opts.legend != "none":
+            for i in range(60):
+                major = i % 5 == 0
+                draw.line((point(x,y,90,i*6), point(x,y,81 if major else 87,i*6)),
+                          fill=PRIMARY if major else "#9dabae")
+            if opts.legend == "dive":
+                draw.polygon(((x-5,y-80),(x+5,y-80),(x,y-73)), fill=PRIMARY)
+            else:
+                for hour in range(0, 12, 3 if opts.legend == "cardinal" else 2):
+                    if str(hour) == opts.date:
+                        continue
+                    draw.text(point(x,y,72,hour*30), str(hour or 12), font=font, anchor="mm", fill=PRIMARY)
+        if opts.date != "none":
+            pos = {"3": (178,103), "4:30": (161,144), "6": (120,161)}[opts.date]
+            capsule(draw, pos, 32, 20, SECONDARY)
+            capsule(draw, pos, 26, 14, "black")
+            draw.text(pos, f"{now.day:02}", anchor="mm", fill=PRIMARY, font=font)
+        draw_hand(draw,x,y,49,(now.hour+now.minute/60)*30,opts.hands,True)
+        draw_hand(draw,x,y,76,now.minute*6,opts.hands,False)
+        if opts.seconds:
+            draw.line((point(x,y,-10,now.second*6),point(x,y,84,now.second*6)), fill=ACCENT)
+        draw.ellipse((x-4,y-4,x+4,y+4), fill=PRIMARY)
+        draw.ellipse((x-1,y-1,x+1,y+1), fill=BG)
+        return tile
 
     def payload(self):
         header = b"IC"+bytes((self.analog, self.options.seconds, tuple(HANDS).index(self.options.hands),

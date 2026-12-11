@@ -29,6 +29,11 @@ New-Item -ItemType Directory -Force -Path (Join-Path $stagedPet 'symbols') | Out
 foreach ($file in $assetFiles) {
     Copy-Item -LiteralPath (Join-Path $project "assets/pets/diogenes/$file") -Destination (Join-Path $stagedPet $file)
 }
+$stagedRobot = Join-Path $runDir 'input/assets/pets/robot'
+New-Item -ItemType Directory -Force -Path (Join-Path $stagedRobot 'symbols') | Out-Null
+foreach ($file in $assetFiles | Where-Object { $_ -like 'symbols/*' }) {
+    Copy-Item -LiteralPath (Join-Path $project "assets/pets/robot/$file") -Destination (Join-Path $stagedRobot $file)
+}
 $stagedClock = Join-Path $runDir 'input/assets/clock'
 New-Item -ItemType Directory -Force -Path $stagedClock | Out-Null
 foreach ($file in @('Bangers-Regular.ttf', 'Bangers-OFL.txt')) {

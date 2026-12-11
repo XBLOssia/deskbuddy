@@ -29,16 +29,16 @@ private:
   float s, c;
 };
 
-void triangle(LGFX_Sprite &sprite, Point a, Point b, Point c, uint16_t color) {
+void triangle(lgfx::LGFXBase &sprite, Point a, Point b, Point c, uint16_t color) {
   sprite.fillTriangle(a.x, a.y, b.x, b.y, c.x, c.y, color);
 }
 
-void quad(LGFX_Sprite &sprite, Point a, Point b, Point c, Point d, uint16_t color) {
+void quad(lgfx::LGFXBase &sprite, Point a, Point b, Point c, Point d, uint16_t color) {
   triangle(sprite, a, b, c, color);
   triangle(sprite, a, c, d, color);
 }
 
-void hand(LGFX_Sprite &sprite, float length, float angle, uint8_t style, bool hour) {
+void hand(lgfx::LGFXBase &sprite, float length, float angle, uint8_t style, bool hour) {
   const HandPosition pos(angle);
   const uint16_t color = hour ? Primary : Secondary;
   if (style == 1) {  // Mercedes
@@ -148,6 +148,48 @@ void IdleClock::drawOverlay(lgfx::LGFXBase &target, int x, int y) {
   const auto now = timeNow();
   tm wall{};
   gmtime_r(&now, &wall);
+  if (analog()) {
+    target.fillRectAlpha(16, 0, 208, 208, 148, TFT_BLACK);
+    constexpr float turn = 6.2831853f;
+    target.setTextDatum(middle_center);
+    if (overlayLegend != 3) {
+      for (int i = 0; i < 60; ++i) {
+        const HandPosition pos(i*turn/60);
+        const bool major = i%5 == 0;
+        const Point outer = pos.at(0,90), inner = pos.at(0,major ? 81 : 87);
+        target.drawLine(outer.x, outer.y, inner.x, inner.y, major ? Primary : 0x9d55);
+        if (!major) continue;
+        const int hour = i/5;
+        if ((aperture() == 1 && hour == 3) || (aperture() == 3 && hour == 6)) continue;
+        const Point label = pos.at(0,72);
+        if (overlayLegend == 2 && hour == 0) {
+          triangle(target, pos.at(-5,80), pos.at(5,80), pos.at(0,73), Primary);
+        } else if ((overlayLegend == 0 && hour%3 == 0) || (overlayLegend == 1 && hour%2 == 0)) {
+          target.setTextColor(Primary);
+          target.drawNumber(hour ? hour : 12,label.x,label.y,2);
+        }
+      }
+    }
+    if (aperture()) {
+      const Point date = aperture() == 1 ? Point{178,103} : aperture() == 2 ? Point{161,144} : Point{120,161};
+      target.fillRoundRect(date.x-16,date.y-10,32,20,10,Secondary);
+      target.fillRoundRect(date.x-13,date.y-7,26,14,7,TFT_BLACK);
+      char day[3];
+      snprintf(day,sizeof(day),"%02d",wall.tm_mday);
+      target.setTextColor(Primary);
+      target.drawString(day,date.x,date.y,2);
+    }
+    hand(target,49,((wall.tm_hour%12)+wall.tm_min/60.0f)*turn/12,artwork[4],true);
+    hand(target,76,wall.tm_min*turn/60,artwork[4],false);
+    if (artwork[3]) {
+      const HandPosition pos(wall.tm_sec*turn/60);
+      const Point tail = pos.at(0,-10), tip = pos.at(0,84);
+      target.drawLine(tail.x,tail.y,tip.x,tip.y,Gold);
+    }
+    target.fillCircle(CenterX,CenterY,4,Primary);
+    target.fillCircle(CenterX,CenterY,1,Background);
+    return;
+  }
   char text[9];
   snprintf(text, sizeof(text), "%02d:%02d:%02d", wall.tm_hour, wall.tm_min, wall.tm_sec);
   const bool backed = placement == Overlay;

@@ -15,6 +15,7 @@ public:
   void disable();
   enum Placement { Idle, Main, Overlay, TransparentOverlay };
   Placement placement = Idle;
+  uint8_t overlayLegend = 0;
   bool sync(time_t localEpoch, uint16_t delay, Placement mode);
   time_t tick() const { return artwork && artwork[3] ? timeNow() : timeNow()/60; }
   void drawOverlay(lgfx::LGFXBase &target, int x, int y);

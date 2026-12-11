@@ -2,24 +2,44 @@ import tkinter as tk
 import unittest
 
 from deskbuddy.sprites import STATUS_LOOPS, SYMBOL_POSE_MS, closing_frame, png_dimensions, status_frame
-from deskbuddy.symbols import (EXHAUSTED_ART, ROLES, SYMBOL_LOOP_ROLES, TILE_SIZE, draw_symbol,
+from deskbuddy.symbols import (EXHAUSTED_ART, ROLES, SYMBOL_LOOP_ROLES, TILE_SIZE, draw_symbol, motion_path,
                                exhausted_frame_ms, recovery_frame_ms, sprite_path)
 
 
 class SymbolTest(unittest.TestCase):
     def test_each_symbol_has_a_distinct_square_sprite_that_fits_above_the_footer(self):
         sprites = set()
-        for role in ROLES:
-            path = sprite_path(role)
-            frames = len(exhausted_frame_ms()) + 1 if role in EXHAUSTED_ART else 1
-            self.assertEqual(png_dimensions(path), (TILE_SIZE * frames, TILE_SIZE), role)
-            sprites.add(path.read_bytes())
+        for pack in ("diogenes", "robot"):
+            for role in ROLES:
+                path = sprite_path(role, pack)
+                frames = len(exhausted_frame_ms()) + 1 if role in EXHAUSTED_ART else 1
+                self.assertEqual(png_dimensions(path), (TILE_SIZE * frames, TILE_SIZE), (pack, role))
+                sprites.add(path.read_bytes())
         self.assertEqual(TILE_SIZE * 4, 208)
-        self.assertEqual(len(sprites), len(ROLES))
+        self.assertEqual(len(sprites), 2 * len(ROLES))
 
     def test_unknown_role_rejected(self):
         with self.assertRaises(ValueError):
             sprite_path('unknown')
+
+    def test_every_robot_frame_preserves_the_case_around_the_rounded_screen(self):
+        try:
+            from PIL import Image, ImageChops, ImageDraw
+        except ImportError:
+            self.skipTest("Robot artwork check requires Pillow.")
+        with Image.open(sprite_path("idle", "robot")) as rest:
+            case = rest.convert("RGB")
+        outside = Image.new("L", case.size, 255)
+        ImageDraw.Draw(outside).rounded_rectangle((7, 13, 44, 40), radius=4, fill=0)
+        paths = [motion_path("robot"), *(sprite_path(role, "robot") for role in ROLES)]
+        for path in paths:
+            with Image.open(path) as sheet:
+                for y in range(0, sheet.height, TILE_SIZE):
+                    for x in range(0, sheet.width, TILE_SIZE):
+                        frame = sheet.crop((x, y, x+TILE_SIZE, y+TILE_SIZE)).convert("RGB")
+                        delta = ImageChops.difference(frame, case)
+                        self.assertIsNone(Image.composite(delta, Image.new("RGB", case.size), outside).getbbox(),
+                                          (path.name, x, y))
 
     def test_status_loops_repeat_two_poses_at_each_roles_pace(self):
         for role, (rest, alternate, x, y) in STATUS_LOOPS.items():
