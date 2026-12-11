@@ -4,6 +4,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from .idle_clock import ClockOptions, DATES, FONTS, HANDS, LEGENDS
+from .idle_graphs import GRAPH_MODES, IDLE_DISPLAYS
 from .model import MAX_IDLE_SLEEP_MINUTES
 from .window_layout import ScrollPane, fit_window
 
@@ -14,7 +15,8 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     page = ScrollPane(window)
     content = ttk.Frame(page.canvas, padding=16)
     page.set_content(content)
-    sleep = tk.BooleanVar(master=window, value=model.prism_idle_sleep)
+    idle_mode = model.idle_graph or ("blank" if model.prism_idle_sleep else "clock")
+    idle_choice = tk.StringVar(window, IDLE_DISPLAYS[idle_mode])
     delay = tk.StringVar(master=window, value=str(model.prism_idle_minutes))
     seconds = tk.BooleanVar(master=window, value=model.idle_clock.seconds)
     offline = tk.BooleanVar(master=window)
@@ -30,8 +32,8 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     transparent.pack(anchor="w")
     idle = ttk.LabelFrame(content, text="After idle delay", padding=5)
     idle.grid(row=1, column=0, sticky="ew", pady=(6, 0))
-    ttk.Radiobutton(idle, text="Show clock", variable=sleep, value=False).pack(side="left")
-    ttk.Radiobutton(idle, text="Screen off", variable=sleep, value=True).pack(side="left")
+    ttk.Combobox(idle, textvariable=idle_choice, values=tuple(IDLE_DISPLAYS.values()),
+                 state="readonly", width=19).pack(fill="x")
     ttk.Label(content, text="Idle delay in minutes").grid(row=2, column=0, sticky="w", pady=(8, 0))
     ttk.Entry(content, textvariable=delay, width=7).grid(row=3, column=0, sticky="w")
 
@@ -70,12 +72,16 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
                     for field, picker in pickers.items()}
         return ClockOptions(**selected, seconds=seconds.get(), placement=placement.get(), transparent=clear.get())
 
+    def selected_idle():
+        return next(key for key, title in IDLE_DISPLAYS.items() if title == idle_choice.get())
+
     def apply():
         value = delay.get().strip()
         if not value.isascii() or not value.isdigit() or len(value) > 4 or not 1 <= int(value) <= MAX_IDLE_SLEEP_MINUTES:
             detail.set("Enter a whole number from 1 to 1440 minutes.")
             return
-        error = save(sleep.get(), int(value), options())
+        selected = selected_idle()
+        error = save(selected == "blank", int(value), options(), selected if selected in GRAPH_MODES else "")
         if error:
             detail.set(error)
         else:
@@ -89,21 +95,24 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     def refresh():
         nonlocal preview_timer
         current = options()
-        off = sleep.get() and current.placement == "idle"
+        selected = selected_idle()
+        graph = selected if selected in GRAPH_MODES else ""
+        off = selected != "clock" and current.placement == "idle"
         transparent.state(("!disabled" if current.placement == "overlay" and current.face == "digital" else "disabled",))
         for radio in examples.winfo_children():
-            radio.state(("disabled" if current.placement == "idle" else "!disabled",))
+            radio.state(("disabled" if current.placement == "idle" or graph else "!disabled",))
         for field, picker in pickers.items():
             analog_only = field in ("hands", "legend", "date")
             active = field == "face" or analog_only == (current.face == "analog")
             picker.configure(state="readonly" if not off and active else "disabled")
         seconds_toggle.state(("disabled" if off else "!disabled",))
-        offline_toggle.state(("disabled" if off or current.placement == "overlay" else "!disabled",))
+        offline_toggle.state(("disabled" if not graph and (off or current.placement == "overlay") else "!disabled",))
         try:
-            draw_sample(canvas, current, activity.get(), sleep.get(), offline.get() and current.placement != "overlay")
+            draw_sample(canvas, current, activity.get(), selected == "blank",
+                        offline.get() and (bool(graph) or current.placement != "overlay"), graph)
         except (ImportError, OSError, ValueError):
             canvas.delete("all")
-            detail.set("Clock preview could not load. Check the clock image tools and selected pet.")
+            detail.set("Prism preview could not load. Check the image tools and selected pet.")
         preview_timer = window.after(140, refresh)
 
     def cancel_preview(event):

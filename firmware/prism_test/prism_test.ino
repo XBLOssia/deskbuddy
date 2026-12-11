@@ -30,6 +30,7 @@ LGFX_Sprite usageSprite(&display);
 LGFX_Sprite statusSprite(&display);
 IdleClock idleClock(display);
 bool clockShown = false, clockOffline = false;
+bool graphShown = false, graphOffline = false;
 time_t overlayTick = -1;
 Preferences prefs;
 String command;
@@ -94,8 +95,9 @@ static_assert(!idleSleepDue(59999, 0, 1) && idleSleepDue(60000, 0, 1) &&
               !idleSleepDue(60000, 0, 0) && idleSleepDue(59999, UINT32_MAX, 1),
               "Invalid idle sleep timing");
 
-bool quietIdle() {
-  return !countdown.installed() && state == "IDLE" && pendingAlerts == parkedReplies && !loadFlags && !queuedJobs;
+bool quietIdle(bool graph = false) {
+  return !countdown.installed() && state == "IDLE" && pendingAlerts == parkedReplies &&
+         (graph || !loadFlags) && !queuedJobs;
 }
 
 bool isIdleSleeping(uint32_t now) {
@@ -118,6 +120,12 @@ bool showIdleClock(uint32_t now) {
   if (idleClock.placement == IdleClock::Main && ordinaryClockState()) return true;
   if (state == "OFFLINE" && clockOffline && !countdown.installed()) return true;
   return !idleSleepMinutes && quietIdle() && idleSleepDue(now, idleSince, idleClock.minutes());
+}
+
+bool showIdleGraph(uint32_t now) {
+  return idleClock.graphMode() && !idleSleepMinutes && !countdown.installed() &&
+    ((state == "OFFLINE" && graphOffline) ||
+     (quietIdle(true) && idleSleepDue(now, idleSince, idleClock.graphMinutes())));
 }
 
 void restartIdleTimer(uint32_t now) {
@@ -351,15 +359,15 @@ void drawFooter() {
   }
 }
 
-void drawReplyBadge(lgfx::LGFXBase &target) {
+void drawReplyBadge(lgfx::LGFXBase &target, int x = 212) {
   if (!parkedReplies) return;
   const uint16_t green = target.color565(80, 225, 113);
   const uint16_t ink = target.color565(16, 37, 26);
-  target.fillRect(212, 6, 24, 18, ink);
-  target.fillRect(214, 8, 20, 14, green);
+  target.fillRect(x, 6, 24, 18, ink);
+  target.fillRect(x+2, 8, 20, 14, green);
   for (int dy = 0; dy < 2; ++dy) {
-    target.drawLine(214, 9+dy, 224, 16+dy, ink);
-    target.drawLine(224, 16+dy, 233, 9+dy, ink);
+    target.drawLine(x+2, 9+dy, x+12, 16+dy, ink);
+    target.drawLine(x+12, 16+dy, x+21, 9+dy, ink);
   }
 }
 
@@ -484,6 +492,7 @@ bool drawStatusLoop(const String &shown, StatusRole role, uint8_t frame) {
 void drawPet() {
   overlayTick = -1;
   clockShown = false;
+  graphShown = false;
   idleClock.redraw();
   const String shown = displayedState();
   drawnLowArtwork = nullptr;
@@ -601,6 +610,12 @@ void handleCommand(const String& line) {
   } else if (line == "CLOCK?") {
     Serial.printf("OK %u %u %u %u %u %lld\n", clockShown, clockOffline, idleClock.analog(),
                   idleClock.aperture(), idleClock.drawnFrame(), (long long)idleClock.timeNow());
+  } else if (line == "GRAPH?") {
+    Serial.printf("OK %u %u %u %u\n", idleClock.graphMode(), graphShown, graphOffline, idleClock.drawnFrame());
+  } else if (line == "GRAPHWAIT?") {
+    const uint32_t now = millis();
+    Serial.printf("OK %u %lu %u %u %u %u\n", idleClock.graphMinutes(), (unsigned long)(now-idleSince),
+                  quietIdle(true), showIdleGraph(now), idleClock.hasCanvas(), drivenBrightness);
   } else if (line.startsWith("CLOCKPIXEL? ") || line.startsWith("STATUSPIXEL? ")) {
     const bool status = line.startsWith("STATUS");
     const int start = status ? 13 : 12;
@@ -729,8 +744,12 @@ void loop() {
     if (client) { incoming = ""; clientStarted = millis(); }
   }
   if (idleClock.uploading()) {
+    const uint16_t oldGraphDelay = idleClock.graphMinutes();
     idleClock.receive(client);
-    if (!idleClock.uploading()) overlayTick = -1;
+    if (!idleClock.uploading()) {
+      overlayTick = -1;
+      if (oldGraphDelay != idleClock.graphMinutes()) restartIdleTimer(millis());
+    }
   }
   while (!idleClock.uploading() && client && client.available() && millis() - clientStarted <= 2000) {
     char c = client.read();
@@ -789,6 +808,34 @@ void loop() {
               if (prior != waitMinutes) restartIdleTimer(millis());
               if (oldMode != idleClock.placement) drawPet();
               reply = "OK CLOCK";
+            }
+          }
+        }
+        client.println(reply); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.startsWith("GRAPH ", tab+1)) {
+        const char *action = incoming.c_str()+tab+7;
+        const char *reply = "ERR";
+        if (!strcmp(action, "CAPS")) {
+          reply = "OK GRAPH";
+        } else if (!strcmp(action, "OFF")) {
+          if (idleClock.graphMode()) {
+            idleClock.disableGraph();
+            graphOffline = false;
+            if (graphShown) drawPet();
+          }
+          reply = "OK GRAPH";
+        } else {
+          char *end;
+          const unsigned long size = strtoul(action, &end, 10);
+          if (end != action && *end == '\t') {
+            const char *delay = end+1;
+            const unsigned long minutes = strtoul(delay, &end, 10);
+            if (end != delay && *end == '\t' && end[1] >= '1' && end[1] <= '5' && !end[2] &&
+                minutes <= MAX_IDLE_SLEEP_MINUTES && idleClock.beginGraph(size, minutes, end[1]-'0')) {
+              clientStarted = millis();
+              incoming = "";
+              break;
             }
           }
         }
@@ -970,12 +1017,14 @@ void loop() {
         bool loadChanged = loadFlags != nextLoadFlags;
         const uint8_t nextQueueCount = queueText.toInt();
         const bool queueChanged = queuedJobs != nextQueueCount;
-        const bool resumeIdleClock = clockOffline && next == "IDLE" && nextPending == nextReplies && !nextLoadFlags &&
+        const bool resumeIdleClock = (clockOffline || graphOffline) && next == "IDLE" && nextPending == nextReplies &&
+                                     (!nextLoadFlags || graphOffline) &&
                                      !nextQueueCount && !nextIdleMinutes && !countdown.installed();
         clockOffline = false;
+        graphOffline = false;
         if (!resumeIdleClock && (changed || viewChanged || nextPhase != phase || nextSeconds != seconds ||
             nextFraction != fraction || foregroundCountChanged ||
-            loadChanged || queueChanged || nextIdleMinutes != idleSleepMinutes)) {
+            (loadChanged && !idleClock.graphMode()) || queueChanged || nextIdleMinutes != idleSleepMinutes)) {
           restartIdleTimer(lastMessage);
         }
         idleSleepMinutes = nextIdleMinutes;
@@ -992,7 +1041,7 @@ void loop() {
         if (changed || viewChanged || loopChanged || localVisibilityChanged) statusLoopStarted = lastMessage;
         if (changed || viewChanged || usageMotionChanged || loopChanged || loadChanged || queueChanged ||
             (badgeChanged && !parkedReplies) || localVisibilityChanged) {
-          if (!clockShown || !showIdleClock(lastMessage)) drawPet();
+          if (!clockShown || !(showIdleGraph(lastMessage) || showIdleClock(lastMessage))) drawPet();
         } else if (!clockShown) {
           if (badgeChanged) drawReplyBadge(display);
           drawFooter();
@@ -1009,7 +1058,8 @@ void loop() {
     client.stop();
   }
   if (state != "OFFLINE" && millis() - lastMessage > 20000) {
-    clockOffline = showIdleClock(millis());
+    graphOffline = graphShown;
+    clockOffline = !graphOffline && showIdleClock(millis());
     state = "OFFLINE";
     alertPulses = false;
     usageAnimation = false;
@@ -1017,7 +1067,7 @@ void loop() {
     parkedReplies = 0;
     queuedJobs = 0;
     loadFlags = 0;
-    if (!clockOffline) {
+    if (!clockOffline && !graphOffline) {
       restartIdleTimer(millis());
       drawPet();
     }
@@ -1045,8 +1095,13 @@ void loop() {
       drawLoadBadges(display);
     }
   }
-  if (showIdleClock(now)) {
+  if (showIdleGraph(now)) {
     bool updated = false;
+    if (drivenBrightness) clockShown = graphShown = idleClock.drawGraph(graphOffline, statusLoop, updated);
+    if (graphShown && updated) drawReplyBadge(display, 108);
+  } else if (showIdleClock(now)) {
+    bool updated = false;
+    graphShown = false;
     if (drivenBrightness) clockShown = idleClock.draw(clockOffline, statusLoop, updated);
     if (clockShown && updated) drawReplyBadge(display);
     if (clockShown && updated && idleClock.placement == IdleClock::Main) {

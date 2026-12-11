@@ -20,7 +20,8 @@ from zoneinfo import ZoneInfo
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .calendar_window import open_calendar_window
 from .model import Model, SESSION_LABELS, load_state, save_state
-from .idle_clock import ClockArtwork, image_tools
+from .idle_clock import ClockArtwork, image_tools, pet_tiles
+from .idle_graphs import EMPTY_HISTORY, PET_MODES, graph_png, graph_preview
 from .idle_clock_window import open_idle_clock_window
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .codex_approvals import ApprovalObserver
@@ -179,15 +180,15 @@ class Buddy(tk.Canvas):
             self.draw_load_badges(load)
             draw_footer(self, snapshot, mode, offline=offline)
 
-    def draw_reply_badge(self, count):
+    def draw_reply_badge(self, count, x=212):
         if not count:
             return
         # Keep the original click target around the smaller envelope.
-        self.create_rectangle(self.unit(202), self.unit(4), self.unit(236), self.unit(38),
+        self.create_rectangle(self.unit(x-10), self.unit(4), self.unit(x+24), self.unit(38),
                               fill="", outline="", tags="finished_replies")
-        self.create_rectangle(self.unit(212), self.unit(6), self.unit(235), self.unit(23),
+        self.create_rectangle(self.unit(x), self.unit(6), self.unit(x+23), self.unit(23),
                               fill=REPLY_GREEN, outline="#10251a", width=self.unit(2), tags="finished_replies")
-        self.create_line(*(self.unit(v) for v in (214, 9, 224, 16, 233, 9)),
+        self.create_line(*(self.unit(v) for v in (x+2, 9, x+12, 16, x+21, 9)),
                          fill="#10251a", width=max(1, self.unit(2)), tags="finished_replies")
 
     def draw_queued_jobs(self, count):
@@ -1130,12 +1131,13 @@ class App:
         self.idle_display_window = open_idle_clock_window(self.root, self.model, self.save_prism_idle,
                                                          self.make_prism_preview, self.draw_sample_clock)
 
-    def save_prism_idle(self, sleep, minutes, options):
+    def save_prism_idle(self, sleep, minutes, options, graph=""):
         model = self.model
-        previous = model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock
+        previous = model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock, model.idle_graph
         model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock = sleep, minutes, options
+        model.idle_graph = graph
         if not self.persist():
-            model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock = previous
+            model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock, model.idle_graph = previous
             return "The idle display setting could not be saved."
         self.sync_prism_idle()
         return self.clock_error
@@ -1150,6 +1152,8 @@ class App:
             self.prism.set_idle_sleep(minutes)
         else:
             self.prism.set_idle_sleep(0)
+        if not self.model.idle_graph:
+            self.prism.set_idle_graph()
         options = self.model.idle_clock
         if self.model.prism_idle_sleep and options.placement == "idle":
             self.prism.set_idle_clock()
@@ -1178,7 +1182,30 @@ class App:
             owner.preview_clock_key = key
         return owner.preview_clock
 
-    def draw_sample_clock(self, canvas, options, activity, sleep, offline):
+    def graph_history(self):
+        history = self.load_monitor.history.snapshot(time.monotonic())
+        return history if isinstance(history, tuple) else EMPTY_HISTORY
+
+    def draw_graph(self, canvas, mode, history, replies=0, *, offline=False):
+        from PIL import ImageTk
+        if mode in PET_MODES and (not hasattr(canvas, "graph_pet_tiles") or canvas.graph_pet_source is not self.pet):
+            canvas.graph_pet_tiles = pet_tiles(self.pet, True)
+            canvas.graph_pet_source = self.pet
+        image = graph_preview(mode, history, getattr(canvas, "graph_pet_tiles", None),
+                              int(time.monotonic() * 1000), not self.model.reduced_motion, offline)
+        size = (canvas.unit(240), canvas.unit(240))
+        if image.size != size:
+            image = image.resize(size, image_tools()[0].Resampling.NEAREST)
+        canvas.delete("all")
+        canvas.usage_in_motion = False
+        canvas.clock_photo = ImageTk.PhotoImage(image, master=canvas)
+        canvas.create_image(0, 0, anchor="nw", image=canvas.clock_photo, tags="prism_graph")
+        canvas.draw_reply_badge(replies, x=108)
+
+    def draw_sample_clock(self, canvas, options, activity, sleep, offline, graph=""):
+        if graph:
+            self.draw_graph(canvas, graph, self.graph_history(), offline=offline)
+            return
         state, mood = {"Idle": ("IDLE", "idle"), "Working": ("CODEX WORKING", "working"),
                        "Input needed": ("INPUT NEEDED", "attention")}[activity]
         canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
@@ -1979,12 +2006,26 @@ class App:
         load_flags = self.load_monitor.flags if self.load_preview is None else self.load_preview
         low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
         snapshot = display_snapshot(self.model, self.started, attention, timer_value=value)
+        graph = self.model.idle_graph
+        history = self.graph_history() if graph else None
         if self.prism:
             self.prism_connection.config(text=f"Prism · {self.prism.status}  ›")
             self.prism.set_usage_animation(not self.model.reduced_motion)
             self.prism.set_snapshot(snapshot,
                                     countdown=countdown_snapshot(self.model), load_flags=load_flags,
                                     queued_jobs=min(MAX_QUEUED_JOBS, queued_jobs))
+            if graph and (graph, history, self.model.prism_idle_minutes) != getattr(self, "sent_graph", None):
+                try:
+                    self.prism.set_idle_graph(self.model.prism_idle_minutes, graph, graph_png(graph, history))
+                except (ImportError, OSError, ValueError):
+                    self.prism.set_idle_graph()
+                    self.graph_error = "Idle graph artwork could not load."
+                else:
+                    self.graph_error = ""
+                self.sent_graph = graph, history, self.model.prism_idle_minutes
+            elif not graph:
+                self.sent_graph = None
+                self.graph_error = ""
             extra = self.schedule_error or self.schedule_target_text
             lines = [f"Prism: {self.prism.status}"]
             timer_status = self.prism.countdown_status()
@@ -2000,6 +2041,9 @@ class App:
             clock_status = self.clock_error or self.prism.clock_status
             if isinstance(clock_status, str) and clock_status:
                 lines.append(clock_status)
+            graph_status = getattr(self, "graph_error", "") or self.prism.graph_status
+            if isinstance(graph_status, str) and graph_status:
+                lines.append(graph_status)
             if self.prism.name_label_supported is False:
                 lines.append("The Name Alert label requires newer prism firmware.")
             if self.prism.input_label_supported is False:
@@ -2105,19 +2149,22 @@ class App:
         # The device resets its idle delay on display changes, except for read receipts.
         state, phase, seconds, fraction, count, replies = snapshot
         options = self.model.idle_clock
-        idle_key = (state, phase, seconds, fraction, count - replies, load_flags, queued_jobs,
-                    self.view_mode, self.model.prism_idle_sleep, self.model.prism_idle_minutes)
+        idle_key = (state, phase, seconds, fraction, count - replies, 0 if graph else load_flags, queued_jobs,
+                    self.view_mode, self.model.prism_idle_sleep, self.model.prism_idle_minutes, bool(graph))
         if self.preview_idle_key != idle_key:
             self.preview_idle_since = time.monotonic()
             self.preview_idle_key = idle_key
-        quiet = state == "IDLE" and count == replies and not load_flags and not queued_jobs
+        quiet = state == "IDLE" and count == replies and (graph or not load_flags) and not queued_jobs
         idle_due = quiet and time.monotonic() - self.preview_idle_since >= 60 * self.model.prism_idle_minutes
         mode = screen_mode(state, options.placement, self.view_mode == "symbol", idle_due, self.model.prism_idle_sleep)
-        clock = self.preview_clock_art(options, self) if mode in ("overlay", "main", "clock") else None
-        if clock is None and mode in ("main", "clock", "overlay"):
-            mode = "status"
         canvas = self.prism_previews.get(self.active_section, self.buddy)
-        canvas.draw_prism(snapshot, mood, not self.model.reduced_motion, artwork, mode, clock, queued_jobs, load_flags)
+        if idle_due and graph and not getattr(self, "graph_error", ""):
+            self.draw_graph(canvas, graph, history, replies)
+        else:
+            clock = self.preview_clock_art(options, self) if mode in ("overlay", "main", "clock") else None
+            if clock is None and mode in ("main", "clock", "overlay"):
+                mode = "status"
+            canvas.draw_prism(snapshot, mood, not self.model.reduced_motion, artwork, mode, clock, queued_jobs, load_flags)
         self.sync_alert_queue(attention)
         if self.compact is not None:
             self.compact_buddy.draw(mood, not self.model.reduced_motion, **artwork)

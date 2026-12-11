@@ -1,9 +1,21 @@
 import unittest
 
-from deskbuddy.system_load import CORE_BUSY, CPU_BUSY, GPU_BUSY, LoadDetector, gpu_utilization
+from deskbuddy.system_load import CORE_BUSY, CPU_BUSY, GPU_BUSY, HISTORY_POINTS, LoadDetector, LoadHistory, gpu_utilization
 
 
 class SystemLoadTest(unittest.TestCase):
+    def test_graph_history_keeps_two_minutes_and_leaves_missed_buckets_empty(self):
+        history = LoadHistory()
+        history.record(11, 2, 0.1)
+        history.record(40, None, 116.1)
+        history.record(34, 71, 120.1)
+        series = history.snapshot(120.5)
+        self.assertEqual(len(series), HISTORY_POINTS)
+        self.assertEqual(series[0], (11, 2))
+        self.assertEqual(series[-3:], ((40, None), (None, None), (34, 71)))
+        self.assertEqual(history.snapshot(122.1)[0], (None, None))
+        self.assertEqual(history.snapshot(244.1), ((None, None),) * HISTORY_POINTS)
+
     def test_high_load_needs_ten_seconds_and_clears_below_the_lower_threshold(self):
         detector = LoadDetector()
         for now in range(0, 10, 2):

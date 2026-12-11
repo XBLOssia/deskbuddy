@@ -94,26 +94,50 @@ uint16_t pose(bool motion) {
 
 bool IdleClock::beginUpload() {
   cancelUpload();
+  uploadSize = PayloadSize;
   staging = static_cast<uint8_t *>(heap_caps_malloc(PayloadSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   return staging != nullptr;
 }
 
+bool IdleClock::beginGraph(size_t size, uint16_t minutes, uint8_t mode) {
+  if (size < 33 || size > 12288 || !minutes || minutes > 1440 || !mode || mode > 5) return false;
+  cancelUpload();
+  staging = static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+  uploadSize = size;
+  uploadDelay = minutes;
+  uploadKind = mode;
+  return staging != nullptr;
+}
+
 void IdleClock::receive(WiFiClient &client) {
-  const size_t size = min(PayloadSize-uploaded, size_t(constrain(client.available(), 0, 8192)));
+  const size_t size = min(uploadSize-uploaded, size_t(constrain(client.available(), 0, 8192)));
   if (!size) return;
   const int received = client.read(staging+uploaded, size);
   if (received <= 0) return;
   uploaded += received;
-  if (uploaded != PayloadSize) return;
-  const bool valid = staging[0] == 'I' && staging[1] == 'C' && staging[2] <= 1 &&
-                     staging[3] <= 1 && staging[4] <= 2 && staging[5] <= 3;
+  if (uploaded != uploadSize) return;
+  // PNG signature and IHDR dimensions for the fixed 240-by-240 canvas.
+  static constexpr uint8_t graphHeader[] = {
+    137,80,78,71,13,10,26,10,0,0,0,13,'I','H','D','R',0,0,0,240,0,0,0,240
+  };
+  const bool valid = uploadKind ? memcmp(staging, graphHeader, sizeof(graphHeader)) == 0 :
+    staging[0] == 'I' && staging[1] == 'C' && staging[2] <= 1 &&
+    staging[3] <= 1 && staging[4] <= 2 && staging[5] <= 3;
   if (valid) {
-    free(artwork);
-    artwork = staging;
+    if (uploadKind) {
+      free(graph);
+      graph = staging;
+      graphSize = uploadSize;
+      graphKind = uploadKind;
+      graphDelay = uploadDelay;
+    } else {
+      free(artwork);
+      artwork = staging;
+    }
     staging = nullptr;
     redraw();
   }
-  client.println(valid ? "OK CLOCK" : "ERR");
+  client.println(valid ? (uploadKind ? "OK GRAPH" : "OK CLOCK") : "ERR");
   client.stop();
   cancelUpload();
 }
@@ -122,6 +146,15 @@ void IdleClock::cancelUpload() {
   free(staging);
   staging = nullptr;
   uploaded = 0;
+  uploadKind = 0;
+}
+
+void IdleClock::disableGraph() {
+  free(graph);
+  graph = nullptr;
+  graphKind = 0;
+  graphDelay = 0;
+  redraw();
 }
 
 void IdleClock::disable() {
@@ -209,9 +242,7 @@ void IdleClock::drawOverlay(lgfx::LGFXBase &target, int x, int y) {
   }
 }
 
-bool IdleClock::draw(bool offline, bool motion, bool &updated) {
-  updated = false;
-  if (!available()) return false;
+bool IdleClock::ensureCanvas() {
   if (!sprite.getBuffer()) {
     sprite.setPsram(true);
     sprite.setColorDepth(16);
@@ -220,11 +251,43 @@ bool IdleClock::draw(bool offline, bool motion, bool &updated) {
     if (!sprite.createSprite(Size, Size)) return false;
     redraw();
   }
+  return true;
+}
+
+bool IdleClock::drawGraph(bool offline, bool motion, bool &updated) {
+  updated = false;
+  if (!graph || !ensureCanvas()) return false;
+  const bool withPet = graphKind >= 4 && artwork;
+  const uint16_t currentPose = withPet ? pose(motion) : 0;
+  if (drewGraph && drawnTime == 0 && lastPose == currentPose && lastOffline == offline) return true;
+  if (!sprite.drawPng(graph, graphSize, 0, 0)) return false;
+  if (withPet) {
+    const auto pets = reinterpret_cast<const uint16_t *>(artwork+Header) +
+      BackgroundPixels + LargePixels + SmallPixels + OfflinePixels;
+    sprite.pushImage(currentPose/10-PetW/2, 228-PetH, PetW, PetH,
+                     pets+(currentPose%10)*PetW*PetH, uint16_t(0xf81f));
+  }
+  if (offline) {
+    sprite.setTextDatum(top_center);
+    sprite.setTextColor(TFT_WHITE, TFT_BLACK);
+    sprite.drawString("OFFLINE", 120, 3, 1);
+  }
+  sprite.pushSprite(0, 0);
+  drewGraph = updated = true;
+  drawnTime = 0;
+  lastPose = currentPose;
+  lastOffline = offline;
+  return true;
+}
+
+bool IdleClock::draw(bool offline, bool motion, bool &updated) {
+  updated = false;
+  if (!available() || !ensureCanvas()) return false;
   const bool includeSeconds = artwork[3];
   const time_t now = timeNow();
   const time_t tick = includeSeconds ? now : now/60;
   const uint16_t currentPose = pose(motion);
-  if (tick == drawnTime && lastPose == currentPose && lastOffline == offline) return true;
+  if (!drewGraph && tick == drawnTime && lastPose == currentPose && lastOffline == offline) return true;
   const bool isAnalog = analog();
   const uint8_t date = aperture();
   tm wall{};
@@ -270,6 +333,7 @@ bool IdleClock::draw(bool offline, bool motion, bool &updated) {
                    pets+frame*PetW*PetH, uint16_t(0xf81f));
   sprite.pushSprite(0, 0);
   updated = true;
+  drewGraph = false;
   drawnTime = tick;
   lastPose = currentPose;
   lastOffline = offline;

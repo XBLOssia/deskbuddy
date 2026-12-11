@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 from .connectivity import COMFYUI_OFFLINE, CONNECTION_STATES, SERVICE_OFFLINE
+from .idle_graphs import GRAPH_MAX_BYTES, GRAPH_MODES
 from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
 from .quiet_hours import QuietHours
 from .system_load import LOAD_MASK
@@ -135,6 +136,10 @@ class PrismLink:
         self.clock_modes_supported = None
         self.clock_installed = None
         self.clock_status = ""
+        self.graph_config = None
+        self.graph_installed = None
+        self.graph_supported = None
+        self.graph_status = ""
         self.next_clock_sync = 0.0
         self.name_label_supported = None
         self.input_label_supported = None
@@ -263,6 +268,42 @@ class PrismLink:
         if old != self.clock_config:
             self.wake.set()
 
+    def set_idle_graph(self, minutes=0, mode="", payload=None):
+        if mode and (mode not in GRAPH_MODES or not 1 <= minutes <= MAX_IDLE_SLEEP_MINUTES
+                     or not payload or len(payload) > GRAPH_MAX_BYTES):
+            raise ValueError("Invalid prism graph settings.")
+        config = (minutes, GRAPH_MODES[mode], payload) if mode else (0, 0, None)
+        with self.lock:
+            old, self.graph_config = self.graph_config, config
+        if old != config:
+            self.wake.set()
+
+    def sync_idle_graph(self, config):
+        if config is None or config == self.graph_installed:
+            return
+        minutes, mode, payload = config
+        try:
+            if self.graph_supported is None:
+                response = self.exchange(f"{self.key}\tGRAPH CAPS\n")
+                if response not in (b"OK GRAPH", b"ERR"):
+                    raise OSError("Unexpected prism graph capability response.")
+                self.graph_supported = response == b"OK GRAPH"
+            if not self.graph_supported:
+                self.graph_status = "Idle graphs require newer prism firmware." if mode else ""
+                return
+            if mode:
+                header = f"{self.key}\tGRAPH {len(payload)}\t{minutes}\t{mode}\n".encode("ascii")
+                response = self.exchange(header + payload)
+            else:
+                response = self.exchange(f"{self.key}\tGRAPH OFF\n")
+            if response != b"OK GRAPH":
+                raise OSError("The prism did not accept the idle graph.")
+            self.graph_installed = config
+            self.graph_status = ""
+        except OSError:
+            self.graph_installed = None
+            self.graph_status = "Waiting to sync idle graph…" if mode else ""
+
     def sync_idle_clock(self, config):
         if config is None:
             return
@@ -355,6 +396,7 @@ class PrismLink:
                     load_flags = self.load_flags
                     queued_jobs = self.queued_jobs
                     idle_clock = self.clock_config
+                    idle_graph = self.graph_config
                 quiet = alert_pulses and quiet_hours.active_at(time.time())
                 pulses = alert_pulses and (
                     state in NAME_STATES and (not quiet or quiet_hours.allow_name_pulses)
@@ -540,6 +582,7 @@ class PrismLink:
                             self.finished_countdown = countdown[0]
                 self.status = "Connected"
                 self.sync_idle_clock(idle_clock)
+                self.sync_idle_graph(idle_graph)
             except OSError:
                 sent_style = None
                 self.symbols_supported = None
@@ -551,6 +594,8 @@ class PrismLink:
                 self.clock_supported = None
                 self.clock_modes_supported = None
                 self.clock_installed = None
+                self.graph_installed = None
+                self.graph_supported = None
                 self.countdown_supported = None
                 self.load_supported = None
                 self.comfyui_supported = None

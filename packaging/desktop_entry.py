@@ -360,11 +360,11 @@ def verify_ui():
             activity_window.destroy()
 
         widgets = list(descendants(sleep_window))
-        enabled = next(widget for widget in widgets if isinstance(widget, ttk.Radiobutton)
-                       and widget.cget('text') == 'Screen off')
-        minutes = next(widget for widget in widgets if isinstance(widget, ttk.Entry))
+        idle_display, face, font_picker, hands, legend, date = [
+            widget for widget in widgets if isinstance(widget, ttk.Combobox)]
+        minutes = next(widget for widget in widgets if type(widget) is ttk.Entry)
         save_sleep = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
-        assert minutes.get() == '5' and 'selected' not in enabled.state()
+        assert minutes.get() == '5' and idle_display.get() == 'Clock'
         preview = next(widget for widget in widgets if isinstance(widget, tk.Canvas) and hasattr(widget, 'clock_photo'))
         assert preview.clock_photo.width() == preview.clock_photo.height() == preview.unit(240)
         from deskbuddy.idle_clock import ClockOptions
@@ -375,7 +375,6 @@ def verify_ui():
         assert not preview.find_withtag('prism_clock') and not preview.find_withtag('finished_replies')
         app.draw_sample_clock(preview, ClockOptions(), 'Idle', True, False)
         assert not preview.find_all()
-        face, font_picker, hands, legend, date = [widget for widget in widgets if isinstance(widget, ttk.Combobox)]
         assert font_picker.get() == 'Bangers'
         face.set('Analog')
         hands.set('Sword')
@@ -384,7 +383,7 @@ def verify_ui():
         show_seconds = next(widget for widget in widgets if isinstance(widget, ttk.Checkbutton)
                             and widget.cget('text') == 'Show seconds')
         show_seconds.invoke()
-        enabled.invoke()
+        idle_display.set('Screen off')
         minutes.delete(0, 'end')
         minutes.insert(0, '0')
         save_sleep.invoke()
@@ -412,8 +411,15 @@ def verify_ui():
         root.mainloop()
         assert not clear.instate(('disabled',))
         clear.invoke()
+        idle_display = next(w for w in widgets if isinstance(w, ttk.Combobox) and 'CPU + GPU' in w.cget('values'))
+        idle_display.set('CPU + GPU')
+        root.after(200, root.quit)
+        root.mainloop()
+        assert any(widget.find_withtag('prism_graph') for widget in widgets if isinstance(widget, tk.Canvas))
         next(w for w in widgets if isinstance(w, ttk.Button) and w.cget('text') == 'Save').invoke()
-        options = load_state(app.state_path).idle_clock
+        settings = load_state(app.state_path)
+        assert settings.idle_graph == 'split' and not settings.prism_idle_sleep
+        options = settings.idle_clock
         assert options.placement == 'overlay' and options.transparent
         app.open_prism_setup()
         app.open_brightness_schedule()

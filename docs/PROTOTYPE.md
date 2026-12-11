@@ -256,6 +256,19 @@ the schedule when **Pulse prism on priority alerts** is enabled. A countdown
 armed on the prism receives its pulse policy for the expected finish time, so
 it can still show a steady completion if the PC disconnects.
 
+In **Pet & Display → Clock placement & idle display → After idle delay**, choose
+**CPU only**, **GPU only**, **CPU + GPU**, **CPU + pet**, or **GPU + pet**. The
+preview uses the same live history as the prism. Desk Buddy keeps two minutes of
+samples in memory, with gaps for missing readings. The CPU graph uses total CPU
+utilization. The GPU graph uses the busiest GPU engine, as the GPU load
+indicator does. The pet layouts use the selected pet's idle animation.
+
+Activity returns the display to its normal view, and foreground alerts take
+priority. Parked replies
+remain visible in a small envelope above the graph. When a graph is already
+showing and the prism loses its connection to Desk Buddy, the plot holds its
+last samples and displays **Offline**.
+
 ### Connection indicators
 
 **No internet connection** shows a crossed-out Wi-Fi symbol when Windows reports

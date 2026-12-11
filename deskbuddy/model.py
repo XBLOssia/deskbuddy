@@ -9,6 +9,7 @@ import secrets
 import time
 
 from .idle_clock import ClockOptions
+from .idle_graphs import GRAPH_MODES
 from .quiet_hours import QuietHours
 
 
@@ -111,6 +112,7 @@ class Model:
         self.prism_idle_sleep = False
         self.prism_idle_minutes = DEFAULT_IDLE_SLEEP_MINUTES
         self.idle_clock = ClockOptions()
+        self.idle_graph = ""
 
     def notify(self, key, kind, title, detail, simulated=False, *, session_id=None):
         if kind not in PRIORITY:
@@ -381,7 +383,7 @@ class Model:
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
                 "quiet_hours": asdict(self.quiet_hours),
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes,
-                "idle_clock": asdict(self.idle_clock),
+                "idle_clock": asdict(self.idle_clock), "idle_graph": self.idle_graph,
                 "comfyui_port": self.comfyui_port, "lm_studio_port": self.lm_studio_port}
 
     @classmethod
@@ -443,6 +445,10 @@ class Model:
             raise ValueError("Invalid prism idle sleep settings")
         model.prism_idle_sleep, model.prism_idle_minutes = idle_sleep, idle_minutes
         model.idle_clock = ClockOptions.restore(data.get("idle_clock", {}))
+        graph = data.get("idle_graph", "")
+        if not isinstance(graph, str) or (graph and graph not in GRAPH_MODES) or (graph and idle_sleep):
+            raise ValueError("Invalid idle graph setting")
+        model.idle_graph = graph
         port = data.get("comfyui_port", 0)
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("Invalid ComfyUI port")

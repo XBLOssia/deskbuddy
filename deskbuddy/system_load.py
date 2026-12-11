@@ -1,6 +1,6 @@
 """Local Windows CPU and GPU counters and sustained-load indicators."""
 
-from collections import defaultdict
+from collections import defaultdict, deque
 import ctypes
 import math
 import re
@@ -14,6 +14,8 @@ CORE_BUSY = 2
 GPU_BUSY = 4
 LOAD_MASK = CPU_BUSY | CORE_BUSY | GPU_BUSY
 POLL_SECONDS = 2
+HISTORY_SECONDS = 120
+HISTORY_POINTS = HISTORY_SECONDS // POLL_SECONDS + 1
 TRIGGER_SECONDS = 10
 RELEASE_SECONDS = 5
 
@@ -128,9 +130,27 @@ class WindowsCounters:
         self.pdh.PdhCloseQuery(self.query)
 
 
+class LoadHistory:
+    def __init__(self):
+        self.samples = deque(maxlen=HISTORY_POINTS)
+        self.lock = threading.Lock()
+
+    def record(self, cpu, gpu, now):
+        bucket = int(now // POLL_SECONDS)
+        with self.lock:
+            self.samples.append((bucket, cpu, gpu))
+
+    def snapshot(self, now):
+        end = int(now // POLL_SECONDS)
+        with self.lock:
+            values = {bucket: (cpu, gpu) for bucket, cpu, gpu in self.samples}
+        return tuple(values.get(bucket, (None, None)) for bucket in range(end - HISTORY_POINTS + 1, end + 1))
+
+
 class LoadMonitor:
     def __init__(self):
         self.flags = 0
+        self.history = LoadHistory()
         self.stop = threading.Event()
         if sys.platform == "win32":
             threading.Thread(target=self.run, daemon=True).start()
@@ -143,8 +163,11 @@ class LoadMonitor:
         detector = LoadDetector()
         try:
             while not self.stop.is_set():
-                self.flags = detector.update(*counters.sample(), time.monotonic())
-                self.stop.wait(POLL_SECONDS)
+                cpu, cores, gpu = counters.sample()
+                now = time.monotonic()
+                self.history.record(cpu, gpu, now)
+                self.flags = detector.update(cpu, cores, gpu, now)
+                self.stop.wait(POLL_SECONDS - now % POLL_SECONDS)
         finally:
             counters.close()
             self.flags = 0
