@@ -45,6 +45,8 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - **Sources → ComfyUI → Configure…** reads local workflow activity and shows a
   separate queued-job count. See [ComfyUI setup](docs/PROTOTYPE.md#comfyui-watcher).
 - **Sources → LM Studio → Configure…** monitors availability of a local LM Studio server.
+- **Sources → Claude Code → Configure…** watches one local project for
+  Working, Reply ready, and Interrupted.
 - **Sources → Codex → Configure…** selects one thread, a project, or a Windows profile for the local
   Codex pilot. See [pilot setup](docs/PROTOTYPE.md#local-codex-pilot).
 - Codex usage warnings show when the signed-in account is near a limit.
@@ -69,7 +71,8 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - **Pet & Display → Quiet hours** keeps priority alerts steady on the prism at
   selected times, with an optional exception for name-alert pulses.
 - **Pet & Display → Clock placement & idle display** previews CPU and GPU history
-  graphs, including a split view and two layouts with the selected pet.
+  graphs, including a split view and two layouts with the selected pet. Choose
+  a single default or a rotating carousel, and choose what appears after the idle delay.
 - Local timer/settings persistence in `.local/state.json`.
 
 Try **10 sec test**, then **Approval**, then **Test name alert**. Acknowledging

@@ -32,3 +32,10 @@ class PrismPreviewTests(unittest.TestCase):
             self.assertEqual(screen_mode("IDLE", placement, True, True, True), "blank")
         self.assertEqual(screen_mode("IDLE", "overlay", True, True, False), "clock")
         self.assertEqual(screen_mode("WORKING / USAGE LOW", "main", True, False, False), "main")
+
+    def test_default_graph_keeps_working_and_yields_to_alerts_and_idle_display(self):
+        self.assertEqual(screen_mode("CODEX WORKING", "idle", True, False, False, "gpu", "cpu"), "default_graph")
+        self.assertEqual(screen_mode("INPUT NEEDED", "idle", True, False, False, "gpu", "cpu"), "status")
+        self.assertEqual(screen_mode("IDLE", "idle", True, True, False, "gpu", "cpu"), "idle_graph")
+        self.assertEqual(screen_mode("IDLE", "idle", True, True, False, "", "cpu"), "clock")
+        self.assertEqual(screen_mode("IDLE", "idle", True, True, True, "", "cpu"), "blank")

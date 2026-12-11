@@ -98,8 +98,8 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 | Clock as the main prism view (local prototype) | Let the user choose the existing clock face as the normal display. Show it immediately, including during ordinary activity, without waiting for the idle delay. | Check startup and the Idle-to-Working transition. Verify that priority alerts can take the foreground and that the clock returns after dismissal. |
 | Clock overlay for Symbol view (local prototype) | Offer digital time over the current status symbol with a dark or transparent background. Preview the time and symbol together in Pet & Display. | Compare placements on the 240 × 240 prism at desk distance and across the room. Check that the motif, unread badge, and timer remain legible together. |
 | Idle load graphs | Two minutes of total CPU or overall GPU usage, both graphs in a split view, or either graph above the selected pet. Pet & Display previews the current history. | Sample data verified all five layouts on the paired prism after the idle delay, including the pet hop. Working and Input needed replaced the idle display. Live Windows CPU and GPU sampling was checked separately. |
-| Default prism display | Extend the existing main-clock option into a default display choice for clock and load graph views. | Check power-on, ordinary activity, and foreground alert priority. |
-| Rotating display carousel | Let the user select surfaces and a rotation interval for the prism. | Check that alerts interrupt the carousel and the display resumes cleanly afterward. |
+| Default prism display | Choose the clock, status, symbol overlay, or any graph as the immediate display. The after-idle choice remains independent. | On the paired prism, all five default graphs appeared immediately. The graph stayed up during Working and a countdown, yielded to a question and timer completion, and returned afterward. A separate split graph took over after one minute. The main analog clock also appeared during Working. |
+| Rotating display carousel | Choose at least two default views and a rotation interval. Keep rotating after idle or use the separate after-idle display. | On the paired prism, pet status, analog clock, CPU, and GPU + pet rotated in order. A question held the CPU view for two intervals, then CPU resumed. Keep default display continued past the one-minute idle delay. |
 | Integrated setup and Windows app | Bring prism configuration and the companion preview together, and provide a Windows executable with persistent user settings. | Check installation/launch, existing settings migration, USB and Wi-Fi setup, assets, dependencies, and behavior when launched without a console. |
 | Network setup and diagnostics | After the basic Wi-Fi link, offer DHCP or a user-specified static IP with subnet, gateway and DNS, and a way to view/copy the device's Wi-Fi MAC address. | Verify static settings, reconnect and fallback/recovery from invalid settings, duplicate-address handling and changing networks. Avoid publishing actual network identifiers. |
 | Optional attention patterns | The prism has opt-in double pulses for name alerts and slower breathing for timer completion. Quiet hours keep alerts steady on a daily schedule with a name-pulse exception. | Check the patterns at viewing distance and with overlapping alerts. The timer, label, and artwork remain visible during a pulse. |
@@ -124,6 +124,21 @@ reachable, unavailable, or unknown. Service adapters can reuse the built-in
 connection artwork, offline labels and alert priority. The prism receives a
 fixed status label and keeps the current timer and alert counts.
 
+- **Claude Code on Windows.** The opt-in project watch reports prompt submission,
+  completed replies, and interruptions through the existing activity and alert
+  model. Claude sessions have their own identifiers. A paired prism showed
+  all three states from sample hook events. Claude Code 2.1.341 also emitted all
+  three hooks against a local model fixture. In a parallel test, a reply from
+  that fixture took the prism foreground during an actual Codex turn, and
+  Claude Interrupted appeared after Codex finished. Authenticated terminal
+  and local Desktop Code tests are pending an account with Claude Code access.
+  Claude Free includes chat. Claude Code requires a paid Claude plan or
+  Console API access. [Claude Code user FAQ](https://support.claude.com/en/articles/14554922-claude-code-user-faq)
+  Add pending approvals and questions after
+  verifying that each can be cleared reliably. Ordinary Claude chat and
+  cloud sessions need separate integration evidence.
+  [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+  [Local Claude Code settings](https://code.claude.com/docs/en/settings)
 - **ComfyUI queue watcher (live-tested).** With three real image jobs, the
   paired prism showed ComfyUI Working with two jobs waiting, then one. The
   badge cleared while the last job was still running, and the prism returned
@@ -142,6 +157,19 @@ fixed status label and keeps the current timer and alert counts.
 
 Confirm the configured local endpoints and verify reachability and recovery
 using read-only requests.
+
+## Multiple prisms
+
+1. **Mirror to named devices on the home network.** Upgrade the existing
+   single pairing into a local list. Give each prism its own connection,
+   reconnect status, pairing, and firmware update credentials. Send the same
+   display state to each prism and reconcile timer completion once per run,
+   even if several prisms report it. Keep setup and firmware updates targeted
+   to the selected device. Verify with two prisms, including a power cycle
+   and a timer finishing while the PC is disconnected.
+2. **Room-specific display choices.** Add per-device brightness, quiet hours,
+   and default or idle layouts. Consider source and alert routing after
+   verifying mirrored operation.
 
 ## Reuse and attribution
 

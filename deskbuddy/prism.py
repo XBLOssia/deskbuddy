@@ -16,6 +16,7 @@ from .quiet_hours import QuietHours
 from .system_load import LOAD_MASK
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
+CLAUDE_STATES = {"CLAUDE WORKING", "CLAUDE READY", "CLAUDE INTERRUPTED"}
 COMFYUI_STATES = {"COMFYUI WORKING", "COMFYUI QUEUED", COMFYUI_OFFLINE}
 NAME_STATES = {"NAME TEST", "NAME ALERT"}
 CALENDAR_STATES = {"CALENDAR TEST", "CALENDAR EVENT"}
@@ -27,7 +28,7 @@ LOW_WORK_FALLBACK = {"WORKING / USAGE LOW": "CODEX WORKING", "WORKING / LOW TEST
 LOW_USAGE_STATES = {"CODEX NEAR LIMIT", "USAGE LOW TEST"} | LOW_WORK_FALLBACK.keys()
 USAGE_STATES = USAGE_MOTION_STATES | LOW_USAGE_STATES
 STATES = ({"IDLE", "WORKING TEST", "TIMER RUNNING", "INPUT TEST", "INPUT NEEDED", "TIMER DONE", "REPLY TEST"}
-          | CODEX_STATES | COMFYUI_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES | CONNECTION_STATES)
+          | CODEX_STATES | CLAUDE_STATES | COMFYUI_STATES | NAME_STATES | CALENDAR_STATES | USAGE_STATES | CONNECTION_STATES)
 MAX_PENDING_ALERTS = 100  # The prism displays this sentinel as 99+.
 MAX_QUEUED_JOBS = 100
 LINK_INTERVAL_SECONDS = 5
@@ -36,7 +37,7 @@ def display_state(model, attention=None):
     current = (attention or model.attention()).foreground
     if current:
         if current.kind == "reply" and not current.simulated:
-            return "CODEX READY"
+            return "CLAUDE READY" if current.key.startswith("claude:") else "CODEX READY"
         if current.kind == "name":
             return "NAME TEST" if current.simulated else "NAME ALERT"
         if current.kind == "input":
@@ -49,6 +50,9 @@ def display_state(model, attention=None):
         return "INPUT TEST"
     if model.connection_issue:
         return model.connection_issue.prism_label
+    source = model.working_assistant()
+    if source == "Claude":
+        return "CLAUDE WORKING"
     usage = model.codex_usage
     if usage and usage.level == "exhausted":
         if model.usage_closed_working:
@@ -56,7 +60,7 @@ def display_state(model, attention=None):
         return usage.prism_label
     if model.usage_recovering:
         return "RECOVERY TEST" if usage and usage.simulated else "USAGE RESTORED"
-    live_working = any(s.status == "working" and not s.simulated for s in model.sessions.values())
+    live_working = source == "Codex"
     if usage and usage.level == "near" and (working or model.timer.running):
         simulated = usage.simulated or (working and not live_working)
         return "WORKING / LOW TEST" if simulated else "WORKING / USAGE LOW"
@@ -66,8 +70,9 @@ def display_state(model, attention=None):
         return "WORKING TEST"
     if not model.timer.running and model.comfyui_work:
         return "COMFYUI WORKING" if model.comfyui.running else "COMFYUI QUEUED"
-    if not model.timer.running and any(s.status == "interrupted" and not s.simulated for s in model.sessions.values()):
-        return "CODEX INTERRUPTED"
+    interrupted = model.interrupted_assistant()
+    if not model.timer.running and interrupted:
+        return f"{interrupted.upper()} INTERRUPTED"
     if usage and usage.level == "near":
         return usage.prism_label
     return "TIMER RUNNING" if model.timer.running else "IDLE"
@@ -134,17 +139,19 @@ class PrismLink:
         self.clock_config = None
         self.clock_supported = None
         self.clock_modes_supported = None
+        self.clock_hold_supported = None
         self.clock_installed = None
         self.clock_status = ""
-        self.graph_config = None
-        self.graph_installed = None
-        self.graph_supported = None
-        self.graph_status = ""
+        self.graph_config = [None, None]
+        self.graph_installed = [None, None]
+        self.graph_supported = [None, None]
+        self.graph_status = ["", ""]
         self.next_clock_sync = 0.0
         self.name_label_supported = None
         self.input_label_supported = None
         self.calendar_label_supported = None
         self.usage_label_supported = None
+        self.claude_label_supported = None
         self.low_usage_supported = None
         self.usage_recovery_supported = None
         self.connection_supported = None
@@ -260,7 +267,7 @@ class PrismLink:
 
     def set_idle_clock(self, minutes=0, payload=None, *, placement="idle", transparent=False):
         if (type(minutes) is not int or not 0 <= minutes <= MAX_IDLE_SLEEP_MINUTES or
-                (payload is None) != (minutes == 0)):
+                (payload is None and minutes != 0)):
             raise ValueError("Invalid prism clock settings.")
         mode = {"idle": 0, "main": 1, "overlay": 3 if transparent else 2}[placement]
         with self.lock:
@@ -268,41 +275,44 @@ class PrismLink:
         if old != self.clock_config:
             self.wake.set()
 
-    def set_idle_graph(self, minutes=0, mode="", payload=None):
-        if mode and (mode not in GRAPH_MODES or not 1 <= minutes <= MAX_IDLE_SLEEP_MINUTES
+    def set_idle_graph(self, minutes=0, mode="", payload=None, *, main=False):
+        valid_delay = minutes == 0 if main else 1 <= minutes <= MAX_IDLE_SLEEP_MINUTES
+        if mode and (mode not in GRAPH_MODES or not valid_delay
                      or not payload or len(payload) > GRAPH_MAX_BYTES):
             raise ValueError("Invalid prism graph settings.")
         config = (minutes, GRAPH_MODES[mode], payload) if mode else (0, 0, None)
         with self.lock:
-            old, self.graph_config = self.graph_config, config
+            old, self.graph_config[main] = self.graph_config[main], config
         if old != config:
             self.wake.set()
 
-    def sync_idle_graph(self, config):
-        if config is None or config == self.graph_installed:
+    def sync_idle_graph(self, config, *, main=False):
+        if config is None or config == self.graph_installed[main]:
             return
         minutes, mode, payload = config
+        command = f"{self.key}\tGRAPH" + (" MAIN " if main else " ")
         try:
-            if self.graph_supported is None:
-                response = self.exchange(f"{self.key}\tGRAPH CAPS\n")
+            if self.graph_supported[main] is None:
+                response = self.exchange(f"{command}CAPS\n")
                 if response not in (b"OK GRAPH", b"ERR"):
                     raise OSError("Unexpected prism graph capability response.")
-                self.graph_supported = response == b"OK GRAPH"
-            if not self.graph_supported:
-                self.graph_status = "Idle graphs require newer prism firmware." if mode else ""
+                self.graph_supported[main] = response == b"OK GRAPH"
+            if not self.graph_supported[main]:
+                feature = "Default graphs" if main else "Idle graphs"
+                self.graph_status[main] = f"{feature} require newer prism firmware." if mode else ""
                 return
             if mode:
-                header = f"{self.key}\tGRAPH {len(payload)}\t{minutes}\t{mode}\n".encode("ascii")
+                header = f"{command}{len(payload)}\t{minutes}\t{mode}\n".encode("ascii")
                 response = self.exchange(header + payload)
             else:
-                response = self.exchange(f"{self.key}\tGRAPH OFF\n")
+                response = self.exchange(f"{command}OFF\n")
             if response != b"OK GRAPH":
                 raise OSError("The prism did not accept the idle graph.")
-            self.graph_installed = config
-            self.graph_status = ""
+            self.graph_installed[main] = config
+            self.graph_status[main] = ""
         except OSError:
-            self.graph_installed = None
-            self.graph_status = "Waiting to sync idle graph…" if mode else ""
+            self.graph_installed[main] = None
+            self.graph_status[main] = "Waiting to sync prism graph…" if mode else ""
 
     def sync_idle_clock(self, config):
         if config is None:
@@ -329,6 +339,12 @@ class PrismLink:
                 self.clock_installed = config
                 self.clock_status = ""
                 return
+            if minutes == 0 and self.clock_hold_supported is None:
+                response = self.exchange(f"{self.key}\tCLOCK HOLD\n")
+                if response not in (b"OK HOLD", b"ERR"):
+                    raise OSError("Unexpected keep-default capability response.")
+                self.clock_hold_supported = response == b"OK HOLD"
+            hold_unsupported = minutes == 0 and not self.clock_hold_supported
             changed = config != self.clock_installed
             if changed and (self.clock_installed is None or self.clock_installed[1] != payload):
                 start = f"{self.key}\tCLOCK DATA\n".encode("ascii")
@@ -338,11 +354,14 @@ class PrismLink:
                 now = datetime.now().astimezone()
                 wall = int(now.timestamp()+now.utcoffset().total_seconds())
                 suffix = f"\t{mode}" if mode and not unsupported else ""
-                if self.exchange(f"{self.key}\tCLOCK TIME\t{wall}\t{minutes}{suffix}\n") != b"OK CLOCK":
+                delay = MAX_IDLE_SLEEP_MINUTES if hold_unsupported else minutes
+                if self.exchange(f"{self.key}\tCLOCK TIME\t{wall}\t{delay}{suffix}\n") != b"OK CLOCK":
                     raise OSError("The prism needs the clock artwork again.")
                 self.next_clock_sync = time.monotonic()+30
             self.clock_installed = config
             self.clock_status = "Clock placement requires newer firmware. Using the idle clock." if unsupported else ""
+            if hold_unsupported:
+                self.clock_status = "Keeping the default after idle requires newer prism firmware."
         except OSError:
             self.clock_installed = None
             self.clock_status = "Waiting to sync idle clock…" if payload else ""
@@ -396,7 +415,7 @@ class PrismLink:
                     load_flags = self.load_flags
                     queued_jobs = self.queued_jobs
                     idle_clock = self.clock_config
-                    idle_graph = self.graph_config
+                    idle_graph, default_graph = self.graph_config
                 quiet = alert_pulses and quiet_hours.active_at(time.time())
                 pulses = alert_pulses and (
                     state in NAME_STATES and (not quiet or quiet_hours.allow_name_pulses)
@@ -480,6 +499,14 @@ class PrismLink:
                             raise OSError("unexpected prism capability response")
                         supports_codex = labels == b"OK CODEX"
                     if not supports_codex:
+                        state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
+                if state in CLAUDE_STATES:
+                    if self.claude_label_supported is None:
+                        labels = self.exchange(f"{self.key}\tCAPS CLAUDE\n") if supports_count else b"ERR"
+                        if labels not in (b"OK CLAUDE", b"ERR"):
+                            raise OSError("Unexpected Claude capability response.")
+                        self.claude_label_supported = labels == b"OK CLAUDE"
+                    if not self.claude_label_supported:
                         state = "TIMER RUNNING" if phase.startswith("R") else "IDLE"
                 if state == "NAME ALERT":
                     if self.name_label_supported is None:
@@ -581,8 +608,12 @@ class PrismLink:
                         if completed:
                             self.finished_countdown = countdown[0]
                 self.status = "Connected"
+                if default_graph and default_graph[1]:
+                    self.sync_idle_graph(default_graph, main=True)
                 self.sync_idle_clock(idle_clock)
                 self.sync_idle_graph(idle_graph)
+                if default_graph and not default_graph[1]:
+                    self.sync_idle_graph(default_graph, main=True)
             except OSError:
                 sent_style = None
                 self.symbols_supported = None
@@ -593,9 +624,10 @@ class PrismLink:
                 self.idle_sleep_supported = None
                 self.clock_supported = None
                 self.clock_modes_supported = None
+                self.clock_hold_supported = None
                 self.clock_installed = None
-                self.graph_installed = None
-                self.graph_supported = None
+                self.graph_installed = [None, None]
+                self.graph_supported = [None, None]
                 self.countdown_supported = None
                 self.load_supported = None
                 self.comfyui_supported = None
@@ -604,6 +636,7 @@ class PrismLink:
                 self.input_label_supported = None
                 self.calendar_label_supported = None
                 self.usage_label_supported = None
+                self.claude_label_supported = None
                 self.low_usage_supported = None
                 self.usage_recovery_supported = None
                 self.connection_supported = None

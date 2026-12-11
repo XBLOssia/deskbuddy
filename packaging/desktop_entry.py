@@ -63,6 +63,23 @@ def verify_ui():
             assert control.winfo_viewable()
             assert canvas.winfo_rooty() <= control.winfo_rooty()
             assert control.winfo_rooty() + control.winfo_height() <= canvas.winfo_rooty() + canvas.winfo_height()
+        claude_project = Path(directory) / "claude-project"
+        claude_project.mkdir()
+        app.source_buttons['Claude Code'].invoke()
+        claude_window = app.source_windows['Claude Code']
+        claude_widgets = [widget for panel in claude_window.winfo_children()
+                          for widget in panel.content.winfo_children()]
+        watch = next(widget for widget in claude_widgets if isinstance(widget, ttk.Button)
+                     and widget.cget('text') == 'Watch project…')
+        with patch('deskbuddy.app.filedialog.askdirectory', return_value=str(claude_project)):
+            watch.invoke()
+        assert app.claude_receiver and app.claude_scope.project == str(claude_project)
+        assert (claude_project / '.claude/settings.local.json').is_file()
+        stop = next(widget for widget in claude_widgets if isinstance(widget, ttk.Button)
+                    and widget.cget('text') == 'Remove hooks and stop watching')
+        stop.invoke()
+        assert app.claude_receiver is None and app.claude_scope.mode == 'off'
+        claude_window.destroy()
         origin = app.source_buttons['ComfyUI']
         with patch('deskbuddy.app.simpledialog.askinteger', return_value=8188), patch(
                 'deskbuddy.app.ComfyUIMonitor') as monitor:
@@ -360,11 +377,11 @@ def verify_ui():
             activity_window.destroy()
 
         widgets = list(descendants(sleep_window))
-        idle_display, face, font_picker, hands, legend, date = [
+        default_display, idle_display, face, font_picker, hands, legend, date = [
             widget for widget in widgets if isinstance(widget, ttk.Combobox)]
         minutes = next(widget for widget in widgets if type(widget) is ttk.Entry)
         save_sleep = next(widget for widget in widgets if isinstance(widget, ttk.Button) and widget.cget('text') == 'Save')
-        assert minutes.get() == '5' and idle_display.get() == 'Clock'
+        assert minutes.get() == '5' and idle_display.get() == 'Clock' and default_display.get() == 'Pet status'
         preview = next(widget for widget in widgets if isinstance(widget, tk.Canvas) and hasattr(widget, 'clock_photo'))
         assert preview.clock_photo.width() == preview.clock_photo.height() == preview.unit(240)
         from deskbuddy.idle_clock import ClockOptions
@@ -398,11 +415,10 @@ def verify_ui():
         assert settings.idle_clock.seconds
         app.open_prism_sleep()
         widgets = list(descendants(app.idle_display_window))
-        overlay = next(w for w in widgets if isinstance(w, ttk.Radiobutton) and
-                       w.cget('text').startswith('Clock over status'))
+        default_display, idle_display = [w for w in widgets if isinstance(w, ttk.Combobox)][:2]
         clear = next(w for w in widgets if isinstance(w, ttk.Checkbutton) and
                      w.cget('text') == 'Transparent clock background')
-        overlay.invoke()
+        default_display.set('Clock over status icon (Symbol view)')
         root.after(200, root.quit)
         root.mainloop()
         assert clear.instate(('disabled',))
@@ -411,7 +427,6 @@ def verify_ui():
         root.mainloop()
         assert not clear.instate(('disabled',))
         clear.invoke()
-        idle_display = next(w for w in widgets if isinstance(w, ttk.Combobox) and 'CPU + GPU' in w.cget('values'))
         idle_display.set('CPU + GPU')
         root.after(200, root.quit)
         root.mainloop()
@@ -421,6 +436,39 @@ def verify_ui():
         assert settings.idle_graph == 'split' and not settings.prism_idle_sleep
         options = settings.idle_clock
         assert options.placement == 'overlay' and options.transparent
+        app.open_prism_sleep()
+        widgets = list(descendants(app.idle_display_window))
+        default_display = next(w for w in widgets if isinstance(w, ttk.Combobox))
+        default_display.set('GPU + pet')
+        root.after(200, root.quit)
+        root.mainloop()
+        assert any(widget.find_withtag('prism_graph') and footer_text(widget) == ['CODEX WORKING']
+                   for widget in widgets if isinstance(widget, tk.Canvas))
+        next(w for w in widgets if isinstance(w, ttk.Button) and w.cget('text') == 'Save').invoke()
+        settings = load_state(app.state_path)
+        assert settings.default_graph == 'gpu_pet' and settings.idle_graph == 'split'
+        app.open_prism_sleep()
+        carousel_window = app.idle_display_window
+        widgets = list(descendants(carousel_window))
+        default_display, idle_display = [w for w in widgets if isinstance(w, ttk.Combobox)][:2]
+        default_display.set('Carousel')
+        idle_display.set('Keep default display')
+        root.after(200, root.quit)
+        root.mainloop()
+        advance = next(w for w in widgets if isinstance(w, ttk.Button) and w.cget('text') == 'Next preview')
+        assert advance.winfo_manager() == 'grid'
+        advance.invoke()
+        root.after(200, root.quit)
+        root.mainloop()
+        assert any(widget.find_withtag('prism_clock') for widget in widgets if isinstance(widget, tk.Canvas))
+        advance.invoke()
+        root.after(200, root.quit)
+        root.mainloop()
+        assert any(widget.find_withtag('prism_graph') for widget in widgets if isinstance(widget, tk.Canvas))
+        next(w for w in widgets if isinstance(w, ttk.Button) and w.cget('text') == 'Save').invoke()
+        settings = load_state(app.state_path)
+        assert settings.carousel.enabled and settings.keep_default_display and not settings.idle_graph
+        assert settings.default_graph == 'gpu_pet'
         app.open_prism_setup()
         app.open_brightness_schedule()
         root.update()

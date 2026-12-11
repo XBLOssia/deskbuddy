@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 import ctypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import math
 import secrets
@@ -19,11 +19,13 @@ from zoneinfo import ZoneInfo
 
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .calendar_window import open_calendar_window
+from .carousel import CarouselOptions, CarouselRotation
 from .model import Model, SESSION_LABELS, load_state, save_state
 from .idle_clock import ClockArtwork, image_tools, pet_tiles
-from .idle_graphs import EMPTY_HISTORY, PET_MODES, graph_png, graph_preview
+from .idle_graphs import EMPTY_HISTORY, GRAPH_MODES, PET_MODES, graph_png, graph_preview
 from .idle_clock_window import open_idle_clock_window
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
+from .claude_activity import configure_hooks as configure_claude_hooks, receiver as claude_receiver
 from .codex_approvals import ApprovalObserver
 from .codex_desktop import DesktopActivity, recent_desktop_threads
 from .codex_usage import UsageMonitor, UsageProbe, UsageReading, UsageTransition
@@ -36,8 +38,8 @@ from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, Na
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
-from .prism import MAX_QUEUED_JOBS, PrismLink, countdown_snapshot, display_snapshot, load_pairing
-from .prism_preview import draw_footer, screen_mode
+from .prism import CLAUDE_STATES, MAX_QUEUED_JOBS, PrismLink, countdown_snapshot, display_snapshot, load_pairing
+from .prism_preview import ORDINARY, draw_footer, screen_mode
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
 from .quiet_hours import QuietHours
@@ -382,6 +384,8 @@ class App:
         self.idle_display_window = None
         self.quiet_hours_window = None
         self.clock_error = ""
+        self.carousel_rotation = CarouselRotation()
+        self.carousel_view = None
         self.preview_idle_key = None
         self.preview_idle_since = time.monotonic()
         self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
@@ -419,6 +423,20 @@ class App:
             self.activity_storage_ok = False
             self.activity_error = "Saved settings could not be read."
         self.start_activity_receiver()
+        self.claude_path = self.state_path.parent / "claude-activity.json"
+        self.claude_endpoint = self.state_path.parent / "claude-endpoint.json"
+        self.claude_scope = ActivityScope()
+        self.claude_receiver = None
+        self.claude_seen = False
+        self.claude_error = ""
+        try:
+            scope = ActivityScope.read(self.claude_path)
+            if scope.mode not in ("off", "project"):
+                raise ValueError("Choose a Claude Code project.")
+            self.claude_scope = scope
+            self.start_claude_activity()
+        except (OSError, ValueError):
+            self.claude_error = "The Claude Code project watch could not start."
         self.last_persist = None
         self.last_render = None
         self.running = True
@@ -758,18 +776,19 @@ class App:
         self.source_windows = {}
         self.source_thread_id = None
         for index, (name, action) in enumerate((
-            ("Codex", self.open_codex_activity), ("Google Calendar", self.open_google_calendar),
+            ("Codex", self.open_codex_activity), ("Claude Code", self.open_claude_activity),
+            ("Google Calendar", self.open_google_calendar),
             ("ComfyUI", self.configure_comfyui), ("LM Studio", self.configure_lm_studio),
             ("Name alerts", self.open_name_alerts),
         )):
             row = index * 3 + 1
-            label(panel, name, 11, bold=True).grid(row=row, column=0, sticky="w", pady=(5, 0))
+            label(panel, name, 11, bold=True).grid(row=row, column=0, sticky="w", pady=(1, 0))
             summary = label(panel, size=10, color=MUTED, anchor="w", justify="left")
             summary.grid(row=row+1, column=0, sticky="ew", padx=(0, 6))
             status = label(panel, size=10, anchor="w", justify="left", wraplength=145)
             status.grid(row=row, column=1, rowspan=2, sticky="w", padx=(0, 8))
             configure = button(panel, "Configure…", lambda n=name, a=action: self.configure_source(n, a),
-                               padx=8, pady=5)
+                               padx=8, pady=3)
             configure.grid(row=row, column=2, rowspan=2, sticky="e")
             if name == "Google Calendar" and self.calendar_sync is None:
                 configure.config(state="disabled")
@@ -777,7 +796,7 @@ class App:
             self.source_buttons[name] = configure
             if name != "Name alerts":
                 tk.Frame(panel, bg=EDGE, height=1).grid(row=row+2, column=0, columnspan=3,
-                                                        sticky="ew", pady=(5, 0))
+                                                        sticky="ew", pady=(1, 0))
         def resize(event):
             narrow = event.width < px(515)
             for index, (summary, status) in enumerate(self.source_labels.values()):
@@ -836,6 +855,9 @@ class App:
                 queue_status = f"{queue.running} running · {queue.queued} queued"
         for name, summary, status in (
             ("Codex", target, codex_status),
+            ("Claude Code", Path(self.claude_scope.project).name or "No project selected",
+             "Unavailable" if self.claude_error else
+             ("Watching" if self.claude_seen else "Waiting for hooks") if self.claude_receiver else "Off"),
             ("Google Calendar", f"{count} calendar{'s' if count != 1 else ''} selected", calendar_status),
             ("ComfyUI", f"Local queue · port {self.model.comfyui_port}" if queue else "Local queue", queue_status),
             ("LM Studio", f"Local server · port {self.model.lm_studio_port}" if self.lm_studio_monitor else "Local server",
@@ -965,6 +987,72 @@ class App:
             window.lift()
         else:
             self.prism_update_window = open_prism_update(self.root, self.state_path.parent)
+
+    def start_claude_activity(self):
+        if self.claude_scope.mode == "project":
+            self.claude_receiver = claude_receiver(self.claude_endpoint, self.claude_scope.project)
+
+    def switch_claude_project(self, project):
+        scope = ActivityScope("project", str(Path(project).resolve())) if project else ActivityScope()
+        if project:
+            if not Path(scope.project).is_dir():
+                raise ValueError("The project folder is unavailable.")
+            configure_claude_hooks(scope.project, self.claude_endpoint)
+        if self.claude_scope.mode == "project" and self.claude_scope != scope:
+            configure_claude_hooks(self.claude_scope.project, self.claude_endpoint, remove=True)
+        scope.write(self.claude_path)
+        if self.claude_receiver:
+            self.claude_receiver.close()
+        self.claude_receiver = None
+        self.claude_scope = scope
+        self.model.clear_claude_activity()
+        self.claude_seen = False
+        self.claude_error = ""
+        try:
+            self.start_claude_activity()
+        except (OSError, ValueError):
+            self.claude_error = "The Claude Code project watch could not start."
+            raise
+        self.render()
+
+    def open_claude_activity(self):
+        window = tk.Toplevel(self.root)
+        window.title("Claude Code activity")
+        page = ScrollPane(window)
+        content = ttk.Frame(page.canvas, padding=16)
+        page.set_content(content)
+        ttk.Label(content, text="Watch one local Claude Code project. Desk Buddy adds activity hooks to "
+                  "the project's local Claude settings.", wraplength=355).pack(anchor="w")
+        detail = tk.StringVar(window)
+        ttk.Label(content, textvariable=detail, wraplength=355).pack(anchor="w", pady=(8, 0))
+
+        def refresh():
+            detail.set(self.claude_error or self.claude_scope.project or "Project watch is off.")
+            stop.state(("!disabled" if self.claude_scope.mode == "project" else "disabled",))
+
+        def apply(project):
+            try:
+                self.switch_claude_project(project)
+            except (OSError, ValueError, RuntimeError):
+                detail.set("Could not update the project watch. Check the folder and its local Claude settings.")
+            else:
+                refresh()
+
+        def browse():
+            project = filedialog.askdirectory(parent=window, title="Choose a Claude Code project",
+                                              initialdir=self.claude_scope.project or None)
+            if project:
+                apply(project)
+
+        ttk.Button(content, text="Watch project…", command=browse).pack(anchor="w", pady=(8, 0))
+        stop = ttk.Button(content, text="Remove hooks and stop watching", command=lambda: apply(""))
+        stop.pack(anchor="w", pady=(6, 0))
+        ttk.Button(content, text="Close", command=window.destroy).pack(anchor="e", pady=(8, 0))
+        window.bind("<Escape>", lambda event: window.destroy())
+        refresh()
+        content.update_idletasks()
+        fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
+        return window
 
     def start_activity_receiver(self):
         if self.activity_scope.mode == "off":
@@ -1131,40 +1219,53 @@ class App:
         self.idle_display_window = open_idle_clock_window(self.root, self.model, self.save_prism_idle,
                                                          self.make_prism_preview, self.draw_sample_clock)
 
-    def save_prism_idle(self, sleep, minutes, options, graph=""):
+    def save_prism_idle(self, sleep, minutes, options, graph="", default_graph="",
+                        carousel=CarouselOptions(), keep_default=False):
         model = self.model
-        previous = model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock, model.idle_graph
+        previous = (model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock,
+                    model.idle_graph, model.default_graph, model.carousel, model.keep_default_display)
         model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock = sleep, minutes, options
-        model.idle_graph = graph
+        model.idle_graph, model.default_graph = graph, default_graph
+        model.carousel, model.keep_default_display = carousel, keep_default
         if not self.persist():
-            model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock, model.idle_graph = previous
+            (model.prism_idle_sleep, model.prism_idle_minutes, model.idle_clock,
+             model.idle_graph, model.default_graph, model.carousel, model.keep_default_display) = previous
             return "The idle display setting could not be saved."
-        self.sync_prism_idle()
+        self.render()
         return self.clock_error
 
     def sync_prism_idle(self):
-        self.clock_error = ""
         if not self.prism:
             return
-        self.prism.set_symbol_style("robot" if self.pet is None else "diogenes", self.model.idle_clock.legend)
-        minutes = self.model.prism_idle_minutes
-        if self.model.prism_idle_sleep:
-            self.prism.set_idle_sleep(minutes)
-        else:
-            self.prism.set_idle_sleep(0)
-        if not self.model.idle_graph:
-            self.prism.set_idle_graph()
-        options = self.model.idle_clock
-        if self.model.prism_idle_sleep and options.placement == "idle":
+        model, pet = self.model, self.pet
+        options = model.idle_clock
+        view = model.default_graph or options.placement
+        if model.carousel.enabled:
+            view = self.carousel_view or model.carousel.views[0]
+        placement = "idle" if view in GRAPH_MODES else view
+        key = options, pet, placement, model.prism_idle_minutes, model.prism_idle_sleep, model.keep_default_display
+        views = model.carousel.views if model.carousel.enabled else (view,)
+        need_art = not model.prism_idle_sleep or any(v in PET_MODES or v in ("main", "overlay") for v in views)
+        if (key, need_art) == getattr(self, "prism_idle_key", None):
+            return
+        self.prism_idle_key = key, need_art
+        self.clock_error = ""
+        self.prism.set_symbol_style("robot" if pet is None else "diogenes", options.legend)
+        self.prism.set_idle_sleep(model.prism_idle_minutes if model.prism_idle_sleep else 0)
+        if not need_art:
             self.prism.set_idle_clock()
         else:
             try:
-                artwork = ClockArtwork(self.model.idle_clock, self.pet).payload()
+                artwork_key = replace(options, placement="idle"), pet
+                if artwork_key != getattr(self, "clock_payload_key", None):
+                    self.clock_payload = ClockArtwork(*artwork_key).payload()
+                    self.clock_payload_key = artwork_key
             except (ImportError, OSError, ValueError):
                 self.prism.set_idle_clock()
                 self.clock_error = "Idle clock artwork could not load. Check the image tools and selected pet."
             else:
-                self.prism.set_idle_clock(minutes, artwork, placement=options.placement, transparent=options.transparent)
+                minutes = 0 if model.keep_default_display else model.prism_idle_minutes
+                self.prism.set_idle_clock(minutes, self.clock_payload, placement=placement, transparent=options.transparent)
 
     def make_prism_preview(self, parent):
         canvas = Buddy(parent, self.prism_pet, prism=True)
@@ -1186,13 +1287,31 @@ class App:
         history = self.load_monitor.history.snapshot(time.monotonic())
         return history if isinstance(history, tuple) else EMPTY_HISTORY
 
-    def draw_graph(self, canvas, mode, history, replies=0, *, offline=False):
+    def sync_prism_graphs(self, history, default_graph):
+        modes = self.model.idle_graph, default_graph
+        current = modes, history, self.model.prism_idle_minutes
+        if current == getattr(self, "sent_graphs", None):
+            return
+        self.graph_error = ""
+        for main, mode in zip((False, True), modes):
+            try:
+                if mode:
+                    minutes = 0 if main else self.model.prism_idle_minutes
+                    self.prism.set_idle_graph(minutes, mode, graph_png(mode, history, main), main=main)
+                else:
+                    self.prism.set_idle_graph(main=main)
+            except (ImportError, OSError, ValueError):
+                self.prism.set_idle_graph(main=main)
+                self.graph_error = "Prism graph artwork could not load."
+        self.sent_graphs = current
+
+    def draw_graph(self, canvas, mode, history, snapshot, *, main=False, offline=False, queued=0):
         from PIL import ImageTk
         if mode in PET_MODES and (not hasattr(canvas, "graph_pet_tiles") or canvas.graph_pet_source is not self.pet):
             canvas.graph_pet_tiles = pet_tiles(self.pet, True)
             canvas.graph_pet_source = self.pet
         image = graph_preview(mode, history, getattr(canvas, "graph_pet_tiles", None),
-                              int(time.monotonic() * 1000), not self.model.reduced_motion, offline)
+                              int(time.monotonic() * 1000), not self.model.reduced_motion, offline, main=main)
         size = (canvas.unit(240), canvas.unit(240))
         if image.size != size:
             image = image.resize(size, image_tools()[0].Resampling.NEAREST)
@@ -1200,24 +1319,31 @@ class App:
         canvas.usage_in_motion = False
         canvas.clock_photo = ImageTk.PhotoImage(image, master=canvas)
         canvas.create_image(0, 0, anchor="nw", image=canvas.clock_photo, tags="prism_graph")
-        canvas.draw_reply_badge(replies, x=108)
+        canvas.draw_reply_badge(snapshot[5], x=108)
+        if main:
+            draw_footer(canvas, snapshot, "main", offline=offline, queued=queued)
 
-    def draw_sample_clock(self, canvas, options, activity, sleep, offline, graph=""):
-        if graph:
-            self.draw_graph(canvas, graph, self.graph_history(), offline=offline)
-            return
+    def draw_sample_clock(self, canvas, options, activity, sleep, offline, graph="", default_graph="",
+                          *, after_delay=None):
         state, mood = {"Idle": ("IDLE", "idle"), "Working": ("CODEX WORKING", "working"),
                        "Input needed": ("INPUT NEEDED", "attention")}[activity]
         canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
         canvas.symbol_view = self.view_mode == "symbol"
-        after_delay = options.placement == "idle"
+        if after_delay is None:
+            after_delay = options.placement == "idle"
         if after_delay:
             state, mood = "IDLE", "idle"
-        mode = screen_mode(state, options.placement, canvas.symbol_view, after_delay, sleep)
+        mode = screen_mode(state, options.placement, canvas.symbol_view, after_delay, sleep, graph, default_graph)
+        snapshot = (state, "N", 0, 0, int(state == "INPUT NEEDED"), 0)
+        if mode in ("idle_graph", "default_graph"):
+            main = mode == "default_graph"
+            self.draw_graph(canvas, default_graph if main else graph, self.graph_history(), snapshot,
+                            main=main, offline=offline)
+            return
         clock = self.preview_clock_art(options, canvas) if mode in ("overlay", "main", "clock") else None
         if clock is None and mode in ("overlay", "main", "clock"):
             raise ValueError("Clock artwork unavailable")
-        canvas.draw_prism((state, "N", 0, 0, int(state == "INPUT NEEDED"), 0), mood,
+        canvas.draw_prism(snapshot, mood,
                           not self.model.reduced_motion, {}, mode, clock, 0, 0, offline=offline)
 
     def open_brightness_schedule(self):
@@ -2006,26 +2132,38 @@ class App:
         load_flags = self.load_monitor.flags if self.load_preview is None else self.load_preview
         low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
         snapshot = display_snapshot(self.model, self.started, attention, timer_value=value)
+        state, phase, seconds, fraction, count, replies = snapshot
         graph = self.model.idle_graph
-        history = self.graph_history() if graph else None
+        # An unread reply alone does not reset the delay.
+        now = time.monotonic()
+        idle_key = (state, phase, seconds, fraction, count - replies, 0 if graph else load_flags, queued_jobs,
+                    self.view_mode, self.model.prism_idle_sleep, self.model.prism_idle_minutes, bool(graph),
+                    self.model.keep_default_display)
+        if self.preview_idle_key != idle_key:
+            self.preview_idle_since = now
+            self.preview_idle_key = idle_key
+        quiet = state == "IDLE" and count == replies and (graph or not load_flags) and not queued_jobs
+        idle_due = (not self.model.keep_default_display and quiet and
+                    now - self.preview_idle_since >= 60 * self.model.prism_idle_minutes)
+        options = self.model.idle_clock
+        carousel = self.model.carousel
+        self.carousel_view = self.carousel_rotation.view(carousel, now, paused=(
+            not carousel.enabled or state not in ORDINARY or idle_due
+            or self.prism is not None and self.prism.status.startswith("Disconnected")
+        ))
+        default_view = self.carousel_view if carousel.enabled else self.model.default_graph or options.placement
+        default_graph = default_view if default_view in GRAPH_MODES else ""
+        if carousel.enabled:
+            options = replace(options, placement="idle" if default_graph else default_view)
+        history = self.graph_history() if graph or default_graph else None
         if self.prism:
             self.prism_connection.config(text=f"Prism · {self.prism.status}  ›")
             self.prism.set_usage_animation(not self.model.reduced_motion)
             self.prism.set_snapshot(snapshot,
                                     countdown=countdown_snapshot(self.model), load_flags=load_flags,
                                     queued_jobs=min(MAX_QUEUED_JOBS, queued_jobs))
-            if graph and (graph, history, self.model.prism_idle_minutes) != getattr(self, "sent_graph", None):
-                try:
-                    self.prism.set_idle_graph(self.model.prism_idle_minutes, graph, graph_png(graph, history))
-                except (ImportError, OSError, ValueError):
-                    self.prism.set_idle_graph()
-                    self.graph_error = "Idle graph artwork could not load."
-                else:
-                    self.graph_error = ""
-                self.sent_graph = graph, history, self.model.prism_idle_minutes
-            elif not graph:
-                self.sent_graph = None
-                self.graph_error = ""
+            self.sync_prism_idle()
+            self.sync_prism_graphs(history, default_graph)
             extra = self.schedule_error or self.schedule_target_text
             lines = [f"Prism: {self.prism.status}"]
             timer_status = self.prism.countdown_status()
@@ -2041,11 +2179,14 @@ class App:
             clock_status = self.clock_error or self.prism.clock_status
             if isinstance(clock_status, str) and clock_status:
                 lines.append(clock_status)
-            graph_status = getattr(self, "graph_error", "") or self.prism.graph_status
-            if isinstance(graph_status, str) and graph_status:
-                lines.append(graph_status)
+            if self.graph_error:
+                lines.append(self.graph_error)
+            lines.extend(self.prism.graph_status)
+            lines = [line for line in lines if line]
             if self.prism.name_label_supported is False:
                 lines.append("The Name Alert label requires newer prism firmware.")
+            if state in CLAUDE_STATES and self.prism.claude_label_supported is False:
+                lines.append("Claude Code labels require newer prism firmware.")
             if self.prism.input_label_supported is False:
                 lines.append("The Input needed label requires newer prism firmware.")
             if self.prism.calendar_label_supported is False:
@@ -2143,23 +2284,17 @@ class App:
                 self.queue_label.config(text=breakdown)
                 self.ack_button.config(state="disabled", text="Got it")
             self.last_render = signature
-        artwork = {"low_usage": low_usage and (working or not self.model.comfyui_work),
+        artwork = {"low_usage": low_usage and state not in CLAUDE_STATES and (working or not self.model.comfyui_work),
                    "closed_working": self.model.usage_closed_working,
                    "connection": issue if mood == "connection" else None}
-        # The device resets its idle delay on display changes, except for read receipts.
-        state, phase, seconds, fraction, count, replies = snapshot
-        options = self.model.idle_clock
-        idle_key = (state, phase, seconds, fraction, count - replies, 0 if graph else load_flags, queued_jobs,
-                    self.view_mode, self.model.prism_idle_sleep, self.model.prism_idle_minutes, bool(graph))
-        if self.preview_idle_key != idle_key:
-            self.preview_idle_since = time.monotonic()
-            self.preview_idle_key = idle_key
-        quiet = state == "IDLE" and count == replies and (graph or not load_flags) and not queued_jobs
-        idle_due = quiet and time.monotonic() - self.preview_idle_since >= 60 * self.model.prism_idle_minutes
-        mode = screen_mode(state, options.placement, self.view_mode == "symbol", idle_due, self.model.prism_idle_sleep)
+        if getattr(self, "graph_error", ""):
+            graph = default_graph = ""
+        mode = screen_mode(state, options.placement, self.view_mode == "symbol", idle_due,
+                           self.model.prism_idle_sleep, graph, default_graph)
         canvas = self.prism_previews.get(self.active_section, self.buddy)
-        if idle_due and graph and not getattr(self, "graph_error", ""):
-            self.draw_graph(canvas, graph, history, replies)
+        if mode in ("idle_graph", "default_graph"):
+            main = mode == "default_graph"
+            self.draw_graph(canvas, default_graph if main else graph, history, snapshot, main=main, queued=queued_jobs)
         else:
             clock = self.preview_clock_art(options, self) if mode in ("overlay", "main", "clock") else None
             if clock is None and mode in ("main", "clock", "overlay"):
@@ -2318,6 +2453,10 @@ class App:
             for event in self.activity_receiver.drain():
                 self.activity_seen = True
                 self.model.codex_event(*event)
+        if self.claude_receiver:
+            for event in self.claude_receiver.drain():
+                self.claude_seen = True
+                self.model.claude_event(*event)
         if self.desktop_activity:
             self.desktop_activity.working_turns = self.model.codex_working_turns()
         if self.name_listener and self.name_listener.take_hit():
@@ -2343,6 +2482,8 @@ class App:
         if self.lm_studio_monitor:
             self.lm_studio_monitor.close()
         self.stop_activity_receiver()
+        if self.claude_receiver:
+            self.claude_receiver.close()
         if self.name_listener:
             self.name_listener.stop()
             self.name_listener.worker.join(timeout=0.3)

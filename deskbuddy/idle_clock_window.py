@@ -1,10 +1,13 @@
 """Settings and a live 240-pixel preview for the prism idle display."""
 
+from dataclasses import replace
+import time
 import tkinter as tk
 from tkinter import ttk
 
+from .carousel import CarouselOptions, CarouselRotation
 from .idle_clock import ClockOptions, DATES, FONTS, HANDS, LEGENDS
-from .idle_graphs import GRAPH_MODES, IDLE_DISPLAYS
+from .idle_graphs import DEFAULT_DISPLAYS, GRAPH_MODES, IDLE_DISPLAYS
 from .model import MAX_IDLE_SLEEP_MINUTES
 from .window_layout import ScrollPane, fit_window
 
@@ -15,27 +18,34 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     page = ScrollPane(window)
     content = ttk.Frame(page.canvas, padding=16)
     page.set_content(content)
-    idle_mode = model.idle_graph or ("blank" if model.prism_idle_sleep else "clock")
+    idle_mode = ("keep" if model.keep_default_display else
+                 model.idle_graph or ("blank" if model.prism_idle_sleep else "clock"))
     idle_choice = tk.StringVar(window, IDLE_DISPLAYS[idle_mode])
     delay = tk.StringVar(master=window, value=str(model.prism_idle_minutes))
     seconds = tk.BooleanVar(master=window, value=model.idle_clock.seconds)
     offline = tk.BooleanVar(master=window)
-    placement = tk.StringVar(window, model.idle_clock.placement)
+    defaults = {**DEFAULT_DISPLAYS, "carousel": "Carousel"}
+    default_mode = "carousel" if model.carousel.enabled else model.default_graph or model.idle_clock.placement
+    default_choice = tk.StringVar(window, defaults[default_mode])
+    preview_idle = tk.BooleanVar(window, default_mode == "idle")
     clear = tk.BooleanVar(window, model.idle_clock.transparent)
     activity = tk.StringVar(window, "Working")
-    modes = ttk.LabelFrame(content, text="Clock placement", padding=5)
+    modes = ttk.LabelFrame(content, text="Default display", padding=5)
     modes.grid(row=0, column=0, sticky="ew")
-    for value, title in (("idle", "After idle delay"), ("main", "Clock as main view"),
-                         ("overlay", "Clock over status icon (Symbol view)")):
-        ttk.Radiobutton(modes, text=title, variable=placement, value=value).pack(anchor="w")
+    default_picker = ttk.Combobox(modes, textvariable=default_choice, values=tuple(defaults.values()),
+                                  state="readonly", width=31)
+    default_picker.pack(fill="x")
+    default_choice.trace_add("write", lambda *_: preview_idle.set(False))
     transparent = ttk.Checkbutton(modes, text="Transparent clock background", variable=clear)
     transparent.pack(anchor="w")
     idle = ttk.LabelFrame(content, text="After idle delay", padding=5)
     idle.grid(row=1, column=0, sticky="ew", pady=(6, 0))
     ttk.Combobox(idle, textvariable=idle_choice, values=tuple(IDLE_DISPLAYS.values()),
                  state="readonly", width=19).pack(fill="x")
+    idle_choice.trace_add("write", lambda *_: preview_idle.set(True))
     ttk.Label(content, text="Idle delay in minutes").grid(row=2, column=0, sticky="w", pady=(8, 0))
-    ttk.Entry(content, textvariable=delay, width=7).grid(row=3, column=0, sticky="w")
+    delay_entry = ttk.Entry(content, textvariable=delay, width=7)
+    delay_entry.grid(row=3, column=0, sticky="w")
 
     pickers = {}
     choices = {"face": {"digital": "Digital", "analog": "Analog"}, "font": FONTS,
@@ -56,12 +66,31 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     ttk.Label(preview_panel, text="Prism preview").pack(anchor="w", pady=(0, 5))
     canvas = make_preview(preview_panel)
     canvas.pack()
+    ttk.Checkbutton(preview_panel, text="Preview after idle delay", variable=preview_idle).pack(anchor="w", pady=(5, 0))
     offline_toggle = ttk.Checkbutton(preview_panel, text="Preview Offline indicator", variable=offline)
     offline_toggle.pack(anchor="w", pady=(5, 0))
     examples = ttk.LabelFrame(preview_panel, text="Preview activity", padding=5)
     examples.pack(fill="x", pady=5)
     for name in ("Idle", "Working", "Input needed"):
         ttk.Radiobutton(examples, text=name, variable=activity, value=name).pack(anchor="w")
+    carousel_panel = ttk.LabelFrame(preview_panel, text="Carousel order", padding=5)
+    rotation = CarouselRotation()
+
+    def next_preview():
+        preview_idle.set(False)
+        rotation.advance()
+
+    chosen = {}
+    for index, (view, title) in enumerate(DEFAULT_DISPLAYS.items()):
+        short = "Clock overlay" if view == "overlay" else title
+        chosen[view] = tk.BooleanVar(window, view in model.carousel.views)
+        ttk.Checkbutton(carousel_panel, text=short, variable=chosen[view]).grid(
+            row=index // 2, column=index % 2, sticky="w", padx=(0, 6))
+    dwell = tk.StringVar(window, str(model.carousel.seconds))
+    ttk.Label(carousel_panel, text="Seconds per view").grid(row=4, column=0, sticky="w", pady=(5, 0))
+    ttk.Entry(carousel_panel, textvariable=dwell, width=6).grid(row=4, column=1, sticky="w", pady=(5, 0))
+    ttk.Button(carousel_panel, text="Next preview", command=next_preview).grid(
+        row=5, column=0, columnspan=2, sticky="w", pady=(5, 0))
     detail = tk.StringVar(master=window)
     ttk.Label(content, textvariable=detail, wraplength=420).grid(row=15, column=0, columnspan=2, sticky="w", pady=(6, 0))
     buttons = ttk.Frame(content)
@@ -70,18 +99,40 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     def options():
         selected = {field: next(key for key, value in choices[field].items() if value == picker.get())
                     for field, picker in pickers.items()}
-        return ClockOptions(**selected, seconds=seconds.get(), placement=placement.get(), transparent=clear.get())
+        mode = selected_default()
+        placement = model.idle_clock.placement if mode == "carousel" else mode
+        if placement in GRAPH_MODES:
+            placement = "idle"
+        return ClockOptions(**selected, seconds=seconds.get(), placement=placement, transparent=clear.get())
+
+    def selected_default():
+        return next(key for key, title in defaults.items() if title == default_choice.get())
+
+    def carousel_options():
+        if selected_default() != "carousel":
+            return replace(model.carousel, enabled=False)
+        value = dwell.get().strip()
+        seconds = int(value) if value.isascii() and value.isdigit() and len(value) <= 3 else 0
+        return CarouselOptions(True, tuple(view for view, checked in chosen.items() if checked.get()), seconds)
 
     def selected_idle():
         return next(key for key, title in IDLE_DISPLAYS.items() if title == idle_choice.get())
 
     def apply():
-        value = delay.get().strip()
+        selected = selected_idle()
+        value = str(model.prism_idle_minutes) if selected == "keep" else delay.get().strip()
         if not value.isascii() or not value.isdigit() or len(value) > 4 or not 1 <= int(value) <= MAX_IDLE_SLEEP_MINUTES:
             detail.set("Enter a whole number from 1 to 1440 minutes.")
             return
-        selected = selected_idle()
-        error = save(selected == "blank", int(value), options(), selected if selected in GRAPH_MODES else "")
+        default = selected_default()
+        try:
+            carousel = carousel_options()
+        except ValueError as exc:
+            detail.set(str(exc))
+            return
+        error = save(selected == "blank", int(value), options(), selected if selected in GRAPH_MODES else "",
+                     model.default_graph if carousel.enabled else default if default in GRAPH_MODES else "",
+                     carousel, selected == "keep")
         if error:
             detail.set(error)
         else:
@@ -97,19 +148,42 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
         current = options()
         selected = selected_idle()
         graph = selected if selected in GRAPH_MODES else ""
-        off = selected != "clock" and current.placement == "idle"
-        transparent.state(("!disabled" if current.placement == "overlay" and current.face == "digital" else "disabled",))
+        default = selected_default()
+        after_delay = preview_idle.get() and selected != "keep"
+        delay_entry.state(("disabled" if selected == "keep" else "!disabled",))
+        if default == "carousel" and not carousel_panel.winfo_manager():
+            carousel_panel.pack(fill="x", pady=(4, 0))
+        elif default != "carousel":
+            carousel_panel.pack_forget()
+        if default == "carousel":
+            try:
+                carousel = carousel_options()
+            except ValueError:
+                views = tuple(view for view, checked in chosen.items() if checked.get())
+                carousel = CarouselOptions(True, views) if len(views) >= 2 else CarouselOptions(True)
+            default = rotation.view(carousel, time.monotonic(),
+                                    paused=after_delay or offline.get() or activity.get() == "Input needed")
+            clock_selected = any(view in ("main", "overlay") for view in carousel.views)
+            overlay_selected = "overlay" in carousel.views
+        else:
+            clock_selected = default in ("main", "overlay")
+            overlay_selected = default == "overlay"
+        default_graph = default if default in GRAPH_MODES else ""
+        current = replace(current, placement="idle" if default_graph else default)
+        off = selected != "clock" and not clock_selected
+        transparent.state(("!disabled" if overlay_selected and current.face == "digital" else "disabled",))
         for radio in examples.winfo_children():
-            radio.state(("disabled" if current.placement == "idle" or graph else "!disabled",))
+            radio.state(("disabled" if after_delay else "!disabled",))
         for field, picker in pickers.items():
             analog_only = field in ("hands", "legend", "date")
             active = field == "face" or analog_only == (current.face == "analog")
             picker.configure(state="readonly" if not off and active else "disabled")
         seconds_toggle.state(("disabled" if off else "!disabled",))
-        offline_toggle.state(("disabled" if not graph and (off or current.placement == "overlay") else "!disabled",))
+        offline_available = selected != "blank" if after_delay else default not in ("idle", "overlay")
+        offline_toggle.state(("!disabled" if offline_available else "disabled",))
         try:
-            draw_sample(canvas, current, activity.get(), selected == "blank",
-                        offline.get() and (bool(graph) or current.placement != "overlay"), graph)
+            draw_sample(canvas, current, activity.get(), selected == "blank", offline.get() and offline_available,
+                        graph, default_graph, after_delay=after_delay)
         except (ImportError, OSError, ValueError):
             canvas.delete("all")
             detail.set("Prism preview could not load. Check the image tools and selected pet.")

@@ -30,7 +30,7 @@ LGFX_Sprite usageSprite(&display);
 LGFX_Sprite statusSprite(&display);
 IdleClock idleClock(display);
 bool clockShown = false, clockOffline = false;
-bool graphShown = false, graphOffline = false;
+bool graphShown = false, graphOffline = false, defaultGraphShown = false;
 time_t overlayTick = -1;
 Preferences prefs;
 String command;
@@ -106,7 +106,7 @@ bool isIdleSleeping(uint32_t now) {
 }
 
 bool ordinaryClockState() {
-  return !showLocalCompletion() && (state == "IDLE" || state == "CODEX WORKING" ||
+  return !showLocalCompletion() && (state == "IDLE" || state == "CODEX WORKING" || state == "CLAUDE WORKING" ||
     state == "WORKING TEST" || state == "TIMER RUNNING" || state == "COMFYUI WORKING" ||
     state == "COMFYUI QUEUED" || isLowWorking(state) || isLowIdle(state));
 }
@@ -124,8 +124,14 @@ bool showIdleClock(uint32_t now) {
 
 bool showIdleGraph(uint32_t now) {
   return idleClock.graphMode() && !idleSleepMinutes && !countdown.installed() &&
-    ((state == "OFFLINE" && graphOffline) ||
+    ((state == "OFFLINE" && graphOffline && !defaultGraphShown) ||
      (quietIdle(true) && idleSleepDue(now, idleSince, idleClock.graphMinutes())));
+}
+
+bool showDefaultGraph(uint32_t now) {
+  if (!idleClock.graphMode(true) || isIdleSleeping(now) || showLocalCompletion()) return false;
+  if (state == "OFFLINE") return graphOffline && defaultGraphShown;
+  return ordinaryClockState() && !showIdleClock(now);
 }
 
 void restartIdleTimer(uint32_t now) {
@@ -433,12 +439,13 @@ void drawUsageFrame() {
 }
 
 StatusRole statusRole(const String &shown) {
-  if (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "TIMER RUNNING" || isLowWorking(shown))
+  if (shown == "WORKING TEST" || shown == "CODEX WORKING" || shown == "CLAUDE WORKING" ||
+      shown == "TIMER RUNNING" || isLowWorking(shown))
     return WORKING_ART;
   if (shown == "COMFYUI WORKING" || shown == "COMFYUI QUEUED") return WORKING_ART;
   if (isAttentionState(shown)) return ATTENTION_ART;
   if (isNameState(shown)) return NAME_ART;
-  if (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY") return DONE_ART;
+  if (shown == "TIMER DONE" || shown == "REPLY TEST" || shown == "CODEX READY" || shown == "CLAUDE READY") return DONE_ART;
   return IDLE_ART;
 }
 
@@ -493,6 +500,7 @@ void drawPet() {
   overlayTick = -1;
   clockShown = false;
   graphShown = false;
+  defaultGraphShown = false;
   idleClock.redraw();
   const String shown = displayedState();
   drawnLowArtwork = nullptr;
@@ -611,7 +619,11 @@ void handleCommand(const String& line) {
     Serial.printf("OK %u %u %u %u %u %lld\n", clockShown, clockOffline, idleClock.analog(),
                   idleClock.aperture(), idleClock.drawnFrame(), (long long)idleClock.timeNow());
   } else if (line == "GRAPH?") {
-    Serial.printf("OK %u %u %u %u\n", idleClock.graphMode(), graphShown, graphOffline, idleClock.drawnFrame());
+    Serial.printf("OK %u %u %u %u\n", idleClock.graphMode(), graphShown && !defaultGraphShown,
+                  graphOffline && !defaultGraphShown, idleClock.drawnFrame());
+  } else if (line == "DEFAULTGRAPH?") {
+    Serial.printf("OK %u %u %u %u\n", idleClock.graphMode(true), defaultGraphShown,
+                  graphOffline && defaultGraphShown, idleClock.drawnFrame());
   } else if (line == "GRAPHWAIT?") {
     const uint32_t now = millis();
     Serial.printf("OK %u %lu %u %u %u %u\n", idleClock.graphMinutes(), (unsigned long)(now-idleSince),
@@ -782,6 +794,8 @@ void loop() {
           reply = "OK CLOCK";
         } else if (action == "MODES") {
           reply = "OK MODES";
+        } else if (action == "HOLD") {
+          reply = "OK HOLD";
         } else if (action == "DATA" && idleClock.beginUpload()) {
           clientStarted = millis();
           incoming = "";
@@ -798,15 +812,18 @@ void loop() {
           const uint16_t prior = idleClock.minutes();
           if (separator != start && *separator == '\t') {
             const unsigned long waitMinutes = strtoul(separator+1, &end, 10);
+            const bool hasDelay = end != separator+1;
             const auto oldMode = idleClock.placement;
             int mode = 0;
             if (*end == '\t' && end[1] >= '0' && end[1] <= '3' && !end[2]) {
               mode = end[1]-'0';
               end += 2;
             }
-            if (!*end && waitMinutes <= MAX_IDLE_SLEEP_MINUTES && idleClock.sync(wall, waitMinutes, IdleClock::Placement(mode))) {
+            if (hasDelay && !*end && waitMinutes <= MAX_IDLE_SLEEP_MINUTES &&
+                idleClock.sync(wall, waitMinutes, IdleClock::Placement(mode))) {
               if (prior != waitMinutes) restartIdleTimer(millis());
-              if (oldMode != idleClock.placement) drawPet();
+              if (oldMode != idleClock.placement &&
+                  !(showIdleClock(millis()) || showIdleGraph(millis()) || showDefaultGraph(millis()))) drawPet();
               reply = "OK CLOCK";
             }
           }
@@ -815,14 +832,18 @@ void loop() {
       }
       if (paired && incoming.startsWith("GRAPH ", tab+1)) {
         const char *action = incoming.c_str()+tab+7;
+        const bool main = !strncmp(action, "MAIN ", 5);
+        if (main) action += 5;
         const char *reply = "ERR";
         if (!strcmp(action, "CAPS")) {
           reply = "OK GRAPH";
         } else if (!strcmp(action, "OFF")) {
-          if (idleClock.graphMode()) {
-            idleClock.disableGraph();
-            graphOffline = false;
-            if (graphShown) drawPet();
+          if (idleClock.graphMode(main)) {
+            idleClock.disableGraph(main);
+            if (graphShown && defaultGraphShown == main) {
+              graphOffline = false;
+              if (!(showIdleClock(millis()) || showIdleGraph(millis()))) drawPet();
+            }
           }
           reply = "OK GRAPH";
         } else {
@@ -832,7 +853,7 @@ void loop() {
             const char *delay = end+1;
             const unsigned long minutes = strtoul(delay, &end, 10);
             if (end != delay && *end == '\t' && end[1] >= '1' && end[1] <= '5' && !end[2] &&
-                minutes <= MAX_IDLE_SLEEP_MINUTES && idleClock.beginGraph(size, minutes, end[1]-'0')) {
+                minutes <= MAX_IDLE_SLEEP_MINUTES && idleClock.beginGraph(size, minutes, end[1]-'0', main)) {
               clientStarted = millis();
               incoming = "";
               break;
@@ -846,6 +867,9 @@ void loop() {
       }
       if (paired && incoming.substring(tab + 1) == "CAPS CODEX") {
         client.println("OK CODEX"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS CLAUDE") {
+        client.println("OK CLAUDE"); client.stop(); incoming = ""; break;
       }
       if (paired && incoming.substring(tab + 1) == "CAPS NAME") {
         client.println("OK NAME"); client.stop(); incoming = ""; break;
@@ -955,6 +979,7 @@ void loop() {
       bool allowed = next == "IDLE" || next == "WORKING TEST" || next == "TIMER RUNNING" ||
                      isAttentionState(next) || isNameState(next) || next == "TIMER DONE" || next == "REPLY TEST" ||
                      next == "CODEX WORKING" || next == "CODEX READY" || next == "CODEX INTERRUPTED" ||
+                     next == "CLAUDE WORKING" || next == "CLAUDE READY" || next == "CLAUDE INTERRUPTED" ||
                      (countProtocol && (isUsageState(next) || (next != "OFFLINE" && isConnectionState(next)))) ||
                      (comfyProtocol && (next == "COMFYUI WORKING" || next == "COMFYUI QUEUED"));
       if (!comfyProtocol && next == "COMFYUI OFFLINE") allowed = false;
@@ -1017,7 +1042,8 @@ void loop() {
         bool loadChanged = loadFlags != nextLoadFlags;
         const uint8_t nextQueueCount = queueText.toInt();
         const bool queueChanged = queuedJobs != nextQueueCount;
-        const bool resumeIdleClock = (clockOffline || graphOffline) && next == "IDLE" && nextPending == nextReplies &&
+        const bool resumeIdleClock = (clockOffline || (graphOffline && !defaultGraphShown)) &&
+                                     next == "IDLE" && nextPending == nextReplies &&
                                      (!nextLoadFlags || graphOffline) &&
                                      !nextQueueCount && !nextIdleMinutes && !countdown.installed();
         clockOffline = false;
@@ -1037,11 +1063,12 @@ void loop() {
         const bool localVisibilityChanged = localWasVisible != showLocalCompletion();
         const bool loopChanged = statusLoop != (loopText == "1");
         statusLoop = loopText == "1";
-        if (clockShown && (badgeChanged || idleClock.placement == IdleClock::Main)) idleClock.redraw();
+        if (clockShown && (badgeChanged || defaultGraphShown || idleClock.placement == IdleClock::Main)) idleClock.redraw();
         if (changed || viewChanged || loopChanged || localVisibilityChanged) statusLoopStarted = lastMessage;
         if (changed || viewChanged || usageMotionChanged || loopChanged || loadChanged || queueChanged ||
             (badgeChanged && !parkedReplies) || localVisibilityChanged) {
-          if (!clockShown || !(showIdleGraph(lastMessage) || showIdleClock(lastMessage))) drawPet();
+          if (!clockShown || !(showIdleGraph(lastMessage) || showDefaultGraph(lastMessage) ||
+                               showIdleClock(lastMessage))) drawPet();
         } else if (!clockShown) {
           if (badgeChanged) drawReplyBadge(display);
           drawFooter();
@@ -1095,13 +1122,41 @@ void loop() {
       drawLoadBadges(display);
     }
   }
-  if (showIdleGraph(now)) {
+  const bool idleGraph = showIdleGraph(now);
+  const bool defaultGraph = !idleGraph && showDefaultGraph(now);
+  if (idleGraph || defaultGraph) {
     bool updated = false;
-    if (drivenBrightness) clockShown = graphShown = idleClock.drawGraph(graphOffline, statusLoop, updated);
-    if (graphShown && updated) drawReplyBadge(display, 108);
+    if (drivenBrightness) {
+      clockShown = graphShown = idleClock.drawGraph(defaultGraph, graphOffline, statusLoop, updated);
+      defaultGraphShown = graphShown && defaultGraph;
+    }
+    if (graphShown && updated) {
+      drawReplyBadge(display, 108);
+      if (defaultGraphShown) {
+        display.fillRect(0,224,240,16,TFT_BLACK);
+        display.setTextColor(TFT_WHITE,TFT_BLACK);
+        display.setTextDatum(middle_left);
+        if (!graphOffline) display.drawString(state,5,232,1);
+        char right[28] = "";
+        size_t used = 0;
+        if (queuedJobs) {
+          used = queuedJobs >= 100 ? snprintf(right, sizeof(right), "Q 99+") :
+            snprintf(right, sizeof(right), "Q %u", unsigned(queuedJobs));
+        }
+        if (phase != "N" || countdown.installed()) {
+          unsigned long left = countdown.installed() ? countdown.seconds(now) : seconds;
+          snprintf(right+used, sizeof(right)-used, "%s%lu:%02lu", used ? "  " : "", left/60, left%60);
+        }
+        if (right[0]) {
+          display.setTextDatum(middle_right);
+          display.drawString(right,235,232,2);
+        }
+      }
+    }
   } else if (showIdleClock(now)) {
     bool updated = false;
     graphShown = false;
+    defaultGraphShown = false;
     if (drivenBrightness) clockShown = idleClock.draw(clockOffline, statusLoop, updated);
     if (clockShown && updated) drawReplyBadge(display);
     if (clockShown && updated && idleClock.placement == IdleClock::Main) {

@@ -7,6 +7,9 @@ __pycache__/
 name-alert.json
 codex-activity.json
 codex-endpoint.json
+claude-activity.json
+claude-endpoint.json
+/.claude/settings.local.json
 prism.json
 brightness_schedule.json
 google-calendar.json

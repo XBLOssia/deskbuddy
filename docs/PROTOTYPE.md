@@ -269,6 +269,33 @@ remain visible in a small envelope above the graph. When a graph is already
 showing and the prism loses its connection to Desk Buddy, the plot holds its
 last samples and displays **Offline**.
 
+Use **Default display** to show the pet status, clock, clock overlay or any of
+the five graphs immediately. The default stays visible through ordinary work,
+with the current status and any timer or queue count in the graph footer.
+Foreground alerts take over until cleared. **After idle delay** is a separate
+choice and can show a different graph, the clock, or a blank screen. Use
+**Preview after idle delay** to switch between the two views in settings.
+
+Choose **Carousel** as the default to rotate through at least two selected
+views. Set 5–300 seconds per view and use **Next preview** to step through the
+selection. The carousel pauses while a foreground alert or the after-idle
+display takes over and resumes with the remaining time on the same view.
+Choose **Keep default display** under **After idle delay** to keep rotating
+while idle. The clock overlay follows the Symbol view setting.
+
+### Claude Code activity
+
+Open **Sources → Claude Code → Configure… → Watch project…** and choose the
+local project folder. Desk Buddy merges its hooks into that project's
+`.claude/settings.local.json`. Keep this file local. Use **Remove hooks and
+stop watching** to remove Desk Buddy's entries. Claude Code 2.1.335 or later
+provides the Interrupted hook. [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+
+The watch reads activity from the local Claude Code session. The project path
+is checked locally and Desk Buddy receives the event and opaque session ID.
+Codex keeps the Working label when both assistants are active. A completed
+Claude reply uses the existing Finished queue and stays there until dismissed.
+
 ### Connection indicators
 
 **No internet connection** shows a crossed-out Wi-Fi symbol when Windows reports

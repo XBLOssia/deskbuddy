@@ -10,6 +10,7 @@ import time
 
 from .idle_clock import ClockOptions
 from .idle_graphs import GRAPH_MODES
+from .carousel import CarouselOptions
 from .quiet_hours import QuietHours
 
 
@@ -97,6 +98,7 @@ class Model:
         self.countdown_run = None
         self.alerts: list[Alert] = []
         self.sessions: dict[str, Session] = {}
+        self.claude_turn = 0
         self.closed_codex_sessions: set[str] = set()
         self.seen_codex_turns: set[tuple[str, str]] = set()
         self.codex_usage = None
@@ -113,6 +115,9 @@ class Model:
         self.prism_idle_minutes = DEFAULT_IDLE_SLEEP_MINUTES
         self.idle_clock = ClockOptions()
         self.idle_graph = ""
+        self.default_graph = ""
+        self.carousel = CarouselOptions()
+        self.keep_default_display = False
 
     def notify(self, key, kind, title, detail, simulated=False, *, session_id=None):
         if kind not in PRIORITY:
@@ -250,10 +255,51 @@ class Model:
         return True
 
     def clear_codex_activity(self):
-        self.sessions = {key: value for key, value in self.sessions.items() if value.simulated}
+        self.sessions = {key: value for key, value in self.sessions.items() if not key.startswith("codex:")}
         self.alerts = [alert for alert in self.alerts if not alert.key.startswith("codex:")]
         self.closed_codex_sessions.clear()
         self.seen_codex_turns.clear()
+
+    def claude_event(self, event, session_id):
+        key = f"claude:{session_id}"
+        previous = self.sessions.get(key)
+        if event == "SessionEnd":
+            return self.sessions.pop(key, None) is not None
+        if event == "UserPromptSubmit":
+            if previous and previous.status == "working":
+                return False
+            self.claude_turn += 1
+            self.sessions[key] = Session("Claude", self.claude_turn, "working", simulated=False)
+            return True
+        if not previous or previous.status != "working":
+            return False
+        if event == "Stop":
+            previous.status = "ready"
+            self.notify(f"{key}:{previous.turn}", "reply", "Claude reply ready", "A Claude Code turn has ended.",
+                        session_id=key)
+            return True
+        if event in ("Interrupt", "StopFailure"):
+            previous.status = "interrupted"
+            return True
+        return False
+
+    def clear_claude_activity(self):
+        self.sessions = {key: value for key, value in self.sessions.items() if not key.startswith("claude:")}
+        self.alerts = [alert for alert in self.alerts if not alert.key.startswith("claude:")]
+
+    def working_assistant(self):
+        active = {s.label for s in self.sessions.values() if s.status == "working" and not s.simulated}
+        exhausted = self.codex_usage and self.codex_usage.level == "exhausted"
+        if "Codex" in active and not (exhausted and "Claude" in active):
+            return "Codex"
+        return "Claude" if "Claude" in active else None
+
+    def interrupted_assistant(self):
+        for source in ("Claude", "Codex"):
+            if any(s.label == source and s.status == "interrupted" and not s.simulated
+                   for s in self.sessions.values()):
+                return source
+        return None
 
     def codex_working_turns(self):
         return {key.removeprefix("codex:"): session.turn for key, session in self.sessions.items()
@@ -282,6 +328,8 @@ class Model:
             return "attention"
         if self.connection_issue:
             return "connection"
+        if self.working_assistant() == "Claude":
+            return "working"
         if self.codex_usage and self.codex_usage.level == "exhausted":
             return "exhausted"
         if self.usage_recovering:
@@ -297,11 +345,14 @@ class Model:
             return "Demo session still needs input"
         if self.connection_issue:
             return self.connection_issue.label
+        source = self.working_assistant()
+        if source == "Claude":
+            return "Claude is working"
         if self.codex_usage and self.codex_usage.level == "exhausted":
             return self.codex_usage.label
         if self.usage_recovering:
             return ("Test · " if self.codex_usage and self.codex_usage.simulated else "") + "Codex usage restored"
-        if any(s.status == "working" and not s.simulated for s in self.sessions.values()):
+        if source == "Codex":
             return "Codex is working"
         if working:
             return "Working · simulated AI activity"
@@ -309,8 +360,9 @@ class Model:
             return "Your timer is running"
         if self.comfyui_work:
             return "ComfyUI is working" if self.comfyui.running else "ComfyUI has queued jobs"
-        if any(s.status == "interrupted" and not s.simulated for s in self.sessions.values()):
-            return "Codex turn interrupted"
+        interrupted = self.interrupted_assistant()
+        if interrupted:
+            return f"{interrupted} turn interrupted"
         return "Ready when you are"
 
     def configure_timer(self, label, minutes, mode):
@@ -384,6 +436,8 @@ class Model:
                 "quiet_hours": asdict(self.quiet_hours),
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes,
                 "idle_clock": asdict(self.idle_clock), "idle_graph": self.idle_graph,
+                "default_graph": self.default_graph,
+                "carousel": asdict(self.carousel), "keep_default_display": self.keep_default_display,
                 "comfyui_port": self.comfyui_port, "lm_studio_port": self.lm_studio_port}
 
     @classmethod
@@ -449,6 +503,15 @@ class Model:
         if not isinstance(graph, str) or (graph and graph not in GRAPH_MODES) or (graph and idle_sleep):
             raise ValueError("Invalid idle graph setting")
         model.idle_graph = graph
+        default_graph = data.get("default_graph", "")
+        if not isinstance(default_graph, str) or (default_graph and default_graph not in GRAPH_MODES):
+            raise ValueError("Invalid default graph setting")
+        model.default_graph = default_graph
+        model.carousel = CarouselOptions.restore(data.get("carousel", {}))
+        keep_default = data.get("keep_default_display", False)
+        if type(keep_default) is not bool or (keep_default and (idle_sleep or graph)):
+            raise ValueError("Invalid keep-default display setting")
+        model.keep_default_display = keep_default
         port = data.get("comfyui_port", 0)
         if type(port) is not int or not 0 <= port <= 65535:
             raise ValueError("Invalid ComfyUI port")

@@ -99,13 +99,15 @@ bool IdleClock::beginUpload() {
   return staging != nullptr;
 }
 
-bool IdleClock::beginGraph(size_t size, uint16_t minutes, uint8_t mode) {
-  if (size < 33 || size > 12288 || !minutes || minutes > 1440 || !mode || mode > 5) return false;
+bool IdleClock::beginGraph(size_t size, uint16_t minutes, uint8_t mode, bool main) {
+  if (size < 33 || size > 12288 || (main ? minutes != 0 : !minutes || minutes > 1440) ||
+      !mode || mode > 5) return false;
   cancelUpload();
   staging = static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   uploadSize = size;
   uploadDelay = minutes;
   uploadKind = mode;
+  uploadMain = main;
   return staging != nullptr;
 }
 
@@ -125,11 +127,10 @@ void IdleClock::receive(WiFiClient &client) {
     staging[3] <= 1 && staging[4] <= 2 && staging[5] <= 3;
   if (valid) {
     if (uploadKind) {
-      free(graph);
-      graph = staging;
-      graphSize = uploadSize;
-      graphKind = uploadKind;
-      graphDelay = uploadDelay;
+      auto &graph = graphs[uploadMain];
+      free(graph.art);
+      graph = {staging, uploadSize, uploadKind};
+      if (!uploadMain) graphDelay = uploadDelay;
     } else {
       free(artwork);
       artwork = staging;
@@ -149,11 +150,10 @@ void IdleClock::cancelUpload() {
   uploadKind = 0;
 }
 
-void IdleClock::disableGraph() {
-  free(graph);
-  graph = nullptr;
-  graphKind = 0;
-  graphDelay = 0;
+void IdleClock::disableGraph(bool main) {
+  free(graphs[main].art);
+  graphs[main] = {};
+  if (!main) graphDelay = 0;
   redraw();
 }
 
@@ -167,7 +167,7 @@ void IdleClock::disable() {
 }
 
 bool IdleClock::sync(time_t localEpoch, uint16_t delay, Placement mode) {
-  if (!artwork || !delay || delay > 1440 || localEpoch < 1577836800 || localEpoch > 4102444800LL) return false;
+  if (!artwork || delay > 1440 || localEpoch < 1577836800 || localEpoch > 4102444800LL) return false;
   epoch = localEpoch;
   if (placement != mode) redraw();
   placement = mode;
@@ -254,17 +254,19 @@ bool IdleClock::ensureCanvas() {
   return true;
 }
 
-bool IdleClock::drawGraph(bool offline, bool motion, bool &updated) {
+bool IdleClock::drawGraph(bool main, bool offline, bool motion, bool &updated) {
   updated = false;
-  if (!graph || !ensureCanvas()) return false;
-  const bool withPet = graphKind >= 4 && artwork;
+  const auto &graph = graphs[main];
+  if (!graph.art || !ensureCanvas()) return false;
+  const bool withPet = graph.kind >= 4 && artwork;
   const uint16_t currentPose = withPet ? pose(motion) : 0;
-  if (drewGraph && drawnTime == 0 && lastPose == currentPose && lastOffline == offline) return true;
-  if (!sprite.drawPng(graph, graphSize, 0, 0)) return false;
+  if (drewGraph && drewMainGraph == main && drawnTime == 0 && lastPose == currentPose && lastOffline == offline)
+    return true;
+  if (!sprite.drawPng(graph.art, graph.size, 0, 0)) return false;
   if (withPet) {
     const auto pets = reinterpret_cast<const uint16_t *>(artwork+Header) +
       BackgroundPixels + LargePixels + SmallPixels + OfflinePixels;
-    sprite.pushImage(currentPose/10-PetW/2, 228-PetH, PetW, PetH,
+    sprite.pushImage(currentPose/10-PetW/2, (main ? 214 : 228)-PetH, PetW, PetH,
                      pets+(currentPose%10)*PetW*PetH, uint16_t(0xf81f));
   }
   if (offline) {
@@ -274,6 +276,7 @@ bool IdleClock::drawGraph(bool offline, bool motion, bool &updated) {
   }
   sprite.pushSprite(0, 0);
   drewGraph = updated = true;
+  drewMainGraph = main;
   drawnTime = 0;
   lastPose = currentPose;
   lastOffline = offline;

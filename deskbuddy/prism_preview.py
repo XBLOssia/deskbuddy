@@ -2,12 +2,17 @@
 
 from .prism import CONNECTION_STATES, LOW_USAGE_STATES, RECOVERY_STATES, USAGE_STATES
 
-ORDINARY = {"IDLE", "CODEX WORKING", "WORKING TEST", "TIMER RUNNING", "COMFYUI WORKING", "COMFYUI QUEUED"} | LOW_USAGE_STATES
+ORDINARY = {"IDLE", "CODEX WORKING", "CLAUDE WORKING", "WORKING TEST", "TIMER RUNNING",
+            "COMFYUI WORKING", "COMFYUI QUEUED"} | LOW_USAGE_STATES
 
 
-def screen_mode(state, placement, symbol, idle_due, sleep):
+def screen_mode(state, placement, symbol, idle_due, sleep, idle_graph="", default_graph=""):
     if idle_due and sleep:
         return "blank"
+    if idle_due and idle_graph:
+        return "idle_graph"
+    if default_graph and state in ORDINARY and not idle_due:
+        return "default_graph"
     if placement == "main" and state in ORDINARY:
         return "main"
     if idle_due:
@@ -17,7 +22,7 @@ def screen_mode(state, placement, symbol, idle_due, sleep):
     return "status"
 
 
-def draw_footer(canvas, snapshot, mode, *, offline=False):
+def draw_footer(canvas, snapshot, mode, *, offline=False, queued=0):
     state, phase, seconds, fraction, count, _ = snapshot
     u = canvas.unit
 
@@ -29,8 +34,11 @@ def draw_footer(canvas, snapshot, mode, *, offline=False):
         canvas.create_rectangle(0, u(224), u(240), u(240), fill="black", outline="")
         if not offline:
             text(5, 232, state, "w", "white", 9)
+        right = [f"Q {'99+' if queued >= 100 else queued}"] if queued else []
         if phase != "N":
-            text(235, 232, f"{seconds//60}:{seconds%60:02}", "e", "white", 15)
+            right.append(f"{seconds//60}:{seconds%60:02}")
+        if right:
+            text(235, 232, "  ".join(right), "e", "white", 15)
         return
     orange = (state.startswith(("INPUT ", "NAME ", "CALENDAR ")) or state in CONNECTION_STATES
               or state in USAGE_STATES - RECOVERY_STATES)

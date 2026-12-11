@@ -136,14 +136,16 @@ def approval_status_event(data):
 class _ActivityRequest(socketserver.StreamRequestHandler):
     def handle(self):
         try:
+            project_event = getattr(getattr(self, "server", None), "project_event", None)
             deadline = time.monotonic() + 0.6
             raw = b""
-            while len(raw) < MAX_PACKET and b"\n" not in raw:
+            limit = 4096 if project_event else MAX_PACKET
+            while len(raw) < limit and b"\n" not in raw:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return
                 self.connection.settimeout(remaining)
-                chunk = self.connection.recv(MAX_PACKET - len(raw))
+                chunk = self.connection.recv(limit - len(raw))
                 if not chunk:
                     return
                 raw += chunk
@@ -155,6 +157,11 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
             token = data.get("token")
             server = self.server
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, server.token):
+                return
+            if project_event:
+                event = project_event(data)
+                if event and matches_project(data.get("cwd"), server.project, server.common_dir):
+                    server.events.put_nowait(event)
                 return
             approval = approval_status_event(data)
             if approval and approval[0] == "ApprovalOpened" and not server.includes_approval_thread(approval[1]):
@@ -173,13 +180,13 @@ class _ActivityRequest(socketserver.StreamRequestHandler):
                 # Clear that working state without queuing a worker's reply.
                 event = ("SessionEnd", event[1], None)
             server.events.put_nowait(event)
-        except (ValueError, OSError, Full, RecursionError):
+        except (ValueError, OSError, Full, RuntimeError):
             return
 
 
 class ActivityReceiver:
     def __init__(self, endpoint, scope, *, is_background_session=None, includes_approval_thread=None,
-                 tracks_desktop_lifecycle=None):
+                 tracks_desktop_lifecycle=None, project_event=None):
         self.endpoint = endpoint
         self.server = socketserver.TCPServer(("127.0.0.1", 0), _ActivityRequest)
         self.server.token = secrets.token_hex(32)
@@ -188,9 +195,11 @@ class ActivityReceiver:
         self.server.includes_approval_thread = includes_approval_thread or (lambda _session: False)
         self.server.tracks_desktop_lifecycle = tracks_desktop_lifecycle or (lambda _session: False)
         self.server.events = Queue(maxsize=256)
+        self.server.project_event = project_event
         try:
             project = resolved_path(scope.project) if scope.mode == "project" else None
             common = common_git_dir(project) if project is not None else None
+            self.server.project, self.server.common_dir = project, common
             write_json(endpoint, {
                 "port": self.server.server_address[1], "token": self.server.token, "mode": scope.mode,
                 "project": str(project) if project else "", "git_common_dir": str(common) if common else "",

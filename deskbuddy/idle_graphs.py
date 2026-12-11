@@ -11,13 +11,16 @@ from .system_load import HISTORY_POINTS
 IDLE_DISPLAYS = {
     "clock": "Clock",
     "blank": "Screen off",
+    "keep": "Keep default display",
     "cpu": "CPU only",
     "gpu": "GPU only",
     "split": "CPU + GPU",
     "cpu_pet": "CPU + pet",
     "gpu_pet": "GPU + pet",
 }
-GRAPH_MODES = {mode: index for index, mode in enumerate(tuple(IDLE_DISPLAYS)[2:], 1)}
+GRAPH_MODES = {mode: index for index, mode in enumerate(("cpu", "gpu", "split", "cpu_pet", "gpu_pet"), 1)}
+DEFAULT_DISPLAYS = {"idle": "Pet status", "main": "Clock", "overlay": "Clock over status icon (Symbol view)",
+                    **{mode: IDLE_DISPLAYS[mode] for mode in GRAPH_MODES}}
 PET_MODES = {"cpu_pet", "gpu_pet"}
 EMPTY_HISTORY = ((None, None),) * HISTORY_POINTS
 GRAPH_MAX_BYTES = 12288
@@ -66,7 +69,7 @@ def plot(draw, series, channel, heading, top, bottom, *, time_axis=None, compact
 
 
 @lru_cache(maxsize=8)
-def graph_art(mode, history):
+def graph_art(mode, history, main=False):
     images, draws, _, _ = image_tools()
     image = images.new("RGB", (SIZE, SIZE), "black")
     draw = draws.Draw(image)
@@ -74,20 +77,21 @@ def graph_art(mode, history):
     if mode == "split":
         plot(draw, cpu, 0, 11, 38, 99, compact=True)
         draw.line((13, 110, RIGHT, 110), fill=GRID)
-        plot(draw, gpu, 1, 123, 151, 213, time_axis=224, compact=True)
+        plot(draw, gpu, 1, 123, 151, 202 if main else 213, time_axis=211 if main else 224, compact=True)
     else:
         channel = int(mode.startswith("gpu"))
         series = (cpu, gpu)[channel]
         if mode in PET_MODES:
-            plot(draw, series, channel, 13, 53, 150, time_axis=162)
-            draw.line((21, 229, 219, 229), fill="#243f43")
+            plot(draw, series, channel, 13, 53, 137 if main else 150, time_axis=148 if main else 162)
+            floor = 215 if main else 229
+            draw.line((21, floor, 219, floor), fill="#243f43")
         else:
             plot(draw, series, channel, 16, 63, 195, time_axis=211)
     return image.quantize(colors=64)
 
 
-def graph_png(mode, history):
-    image = graph_art(mode, history)
+def graph_png(mode, history, main=False):
+    image = graph_art(mode, history, main)
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     data = buffer.getvalue()
@@ -96,13 +100,13 @@ def graph_png(mode, history):
     return data
 
 
-def graph_preview(mode, history, tiles, milliseconds, motion, offline=False):
+def graph_preview(mode, history, tiles, milliseconds, motion, offline=False, *, main=False):
     # Use the same indexed colors that the prism receives.
-    image = graph_art(mode, history).convert("RGB")
+    image = graph_art(mode, history, main).convert("RGB")
     if mode in PET_MODES:
         x, frame = pet_pose(milliseconds, motion)
         tile = tiles[frame]
-        image.paste(tile, (x - PET[0] // 2, 228 - PET[1]), tile)
+        image.paste(tile, (x - PET[0] // 2, (214 if main else 228) - PET[1]), tile)
     if offline:
         _, draws, _, _ = image_tools()
         draws.Draw(image).text((120, 4), "OFFLINE", font=graph_font(10), fill=TEXT, anchor="mt")
