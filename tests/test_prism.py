@@ -12,10 +12,56 @@ from deskbuddy.codex_usage import UsageReading
 from deskbuddy.connectivity import connection_issue
 from deskbuddy.model import Model
 from deskbuddy.prism import LINK_INTERVAL_SECONDS, PrismLink, display_state, display_snapshot, load_pairing
+from deskbuddy.quiet_hours import QuietHours
 from deskbuddy.system_load import CORE_BUSY, GPU_BUSY
 
 
 class PrismTest(unittest.TestCase):
+    def test_quiet_hours_keep_alert_counts_and_use_the_countdown_deadline(self):
+        sent = queue.Queue()
+
+        def exchange(link, message):
+            version = message.split("\t")[1].strip()
+            if version.startswith("V"):
+                sent.put(message.strip().split("\t"))
+            return {"CAPS": b"OK V6", "CAPS TIMER": b"OK V9"}.get(version, b"OK")
+
+        with patch.object(PrismLink, "exchange", exchange):
+            link = PrismLink("192.0.2.10", "a" * 32)
+
+            def status_with(state, pulse):
+                for _ in range(6):
+                    fields = sent.get(timeout=2)
+                    if fields[2] == state and fields[9:11] == [str(pulse), "2"]:
+                        return fields
+                self.fail(f"Missing {state} with pulse {pulse} and two pending alerts")
+
+            try:
+                with patch("deskbuddy.quiet_hours.datetime") as local:
+                    # The foreground is still in the 21:59 minute. The armed
+                    # countdown will end after the boundary at 22:00.
+                    wall = 10000
+                    local.fromtimestamp.side_effect = lambda stamp: MagicMock(
+                        **{"strftime.return_value": "21:59" if stamp < wall + 2 else "22:00"})
+                    hours = QuietHours(enabled=True)
+                    with patch("deskbuddy.prism.time.time", return_value=wall), patch(
+                            "deskbuddy.prism.elapsed_time", return_value=50):
+                        link.set_alert_pulses(True, hours)
+                        link.set_snapshot(("NAME TEST", "N", 0, 0, 2, 0),
+                                          countdown=("0000000000000001", 54, 4000))
+                        fields = status_with("NAME TEST", 1)
+                        self.assertEqual(fields[-4:], ["0000000000000001", "4000", "4000", "0"])
+                    with patch("deskbuddy.prism.time.time", return_value=wall + 2):
+                        link.set_snapshot(("TIMER DONE", "N", 0, 0, 2, 0))
+                        status_with("TIMER DONE", 0)
+                        link.set_snapshot(("NAME TEST", "N", 0, 0, 2, 0))
+                        status_with("NAME TEST", 0)
+                        link.set_alert_pulses(True, QuietHours(enabled=True, allow_name_pulses=True))
+                        status_with("NAME TEST", 1)
+            finally:
+                link.close()
+                link.thread.join(timeout=2)
+
     def test_load_flag_changes_keep_timer_and_alerts_and_fall_back_for_legacy(self):
         for capability, version in ((b"OK V10", "V10"), (b"ERR", "V9")):
             sent = queue.Queue()

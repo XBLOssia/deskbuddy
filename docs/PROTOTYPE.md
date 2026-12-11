@@ -248,6 +248,14 @@ usage is low. Prism firmware runs the loops locally alongside independent
 alert pulses. Closure and recovery play once per transition and hold their
 final poses. Reduced motion shows the resting or final pose immediately.
 
+**Pet & Display → Quiet hours** schedules steady priority alerts on the prism.
+Enable the schedule and enter a daily start and end in the PC's local time.
+An overnight range such as 22:00–07:00 works across midnight. Alert labels and
+the queue remain available. The name-alert exception allows its pulse during
+the schedule when **Pulse prism on priority alerts** is enabled. A countdown
+armed on the prism receives its pulse policy for the expected finish time, so
+it can still show a steady completion if the PC disconnects.
+
 ### Connection indicators
 
 **No internet connection** shows a crossed-out Wi-Fi symbol when Windows reports

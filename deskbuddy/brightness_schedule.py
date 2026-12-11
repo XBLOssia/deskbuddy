@@ -89,8 +89,8 @@ def schedule_location(choice):
     return _city_locations().get(choice)
 
 
-def _clock(value):
-    if not isinstance(value, str) or not re.fullmatch(r'\d{2}:\d{2}', value):
+def parse_clock(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{2}:[0-9]{2}', value):
         raise ValueError('Times must use HH:MM in 24-hour format.')
     hours, minutes = map(int, value.split(':'))
     if hours > 23 or minutes > 59:
@@ -134,7 +134,7 @@ class FixedBrightnessSchedule:
             ZoneInfo(self.zone)
         except (ZoneInfoNotFoundError, ValueError) as exc:
             raise ValueError('Time zone unavailable; install IANA time-zone data or choose a valid zone.') from exc
-        if _clock(self.day_start) == _clock(self.night_start):
+        if parse_clock(self.day_start) == parse_clock(self.night_start):
             raise ValueError('Day and night must start at different times.')
         _level(self.day_level)
         _level(self.night_level)
@@ -149,8 +149,8 @@ class FixedBrightnessSchedule:
         transitions = []
         for delta in range(-3, 1):
             day = today + timedelta(days=delta)
-            for period, start, level in (('day', _clock(self.day_start), self.day_level),
-                                         ('night', _clock(self.night_start), self.night_level)):
+            for period, start, level in (('day', parse_clock(self.day_start), self.day_level),
+                                         ('night', parse_clock(self.night_start), self.night_level)):
                 local_start = datetime.combine(day, start)
                 event = _first_valid_instant(local_start, zone)
                 if event <= now:

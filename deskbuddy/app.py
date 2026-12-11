@@ -39,6 +39,7 @@ from .prism import MAX_QUEUED_JOBS, PrismLink, countdown_snapshot, display_snaps
 from .prism_preview import draw_footer, screen_mode
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
+from .quiet_hours import QuietHours
 from .sprites import STATUS_LOOPS, PetAppearance, PetSpriteSheet, PetStatusFrames, closing_frame, status_frame
 from .symbols import draw_symbol, exhausted_frame_ms, recovery_frame_ms
 from .system_load import CORE_BUSY, CPU_BUSY, GPU_BUSY, LoadMonitor
@@ -378,6 +379,7 @@ class App:
         self.name_window = None
         self.calendar_window = None
         self.idle_display_window = None
+        self.quiet_hours_window = None
         self.clock_error = ""
         self.preview_idle_key = None
         self.preview_idle_since = time.monotonic()
@@ -436,7 +438,7 @@ class App:
         pairing = load_pairing(self.state_path.parent / "prism.json")
         self.prism = PrismLink(*pairing) if pairing else None
         if self.prism:
-            self.prism.set_alert_pulses(self.model.prism_pulses)
+            self.prism.set_alert_pulses(self.model.prism_pulses, self.model.quiet_hours)
             self.sync_prism_idle()
         self.view_path = self.state_path.parent / 'prism_view.json'
         self.view_storage_ok = True
@@ -714,6 +716,9 @@ class App:
                        command=self.change_prism_pulses, bg=CARD, fg=TEXT,
                        selectcolor=BG, activebackground=CARD, activeforeground=TEXT,
                        font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
+        self.quiet_hours_button = button(left, "", self.open_quiet_hours, padx=8)
+        self.quiet_hours_button.pack(anchor="w", pady=(5, 0))
+        self.update_quiet_hours_label()
         self.motion = tk.BooleanVar(value=not self.model.reduced_motion)
         tk.Checkbutton(left, text="Gentle animation", variable=self.motion, command=self.change_motion,
                        bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD,
@@ -1708,8 +1713,67 @@ class App:
     def change_prism_pulses(self):
         self.model.prism_pulses = self.prism_pulses.get()
         if self.prism:
-            self.prism.set_alert_pulses(self.model.prism_pulses)
+            self.prism.set_alert_pulses(self.model.prism_pulses, self.model.quiet_hours)
         self.changed()
+
+    def update_quiet_hours_label(self):
+        hours = self.model.quiet_hours
+        summary = f"{hours.start}–{hours.end}" if hours.enabled else "Off"
+        self.quiet_hours_button.config(text=f"Quiet hours · {summary}…")
+
+    def open_quiet_hours(self):
+        if self.quiet_hours_window is not None and self.quiet_hours_window.winfo_exists():
+            self.quiet_hours_window.lift()
+            return
+        window = self.quiet_hours_window = tk.Toplevel(self.root)
+        window.title("Quiet hours")
+        window.transient(self.root)
+        page = ScrollPane(window)
+        content = ttk.Frame(page.canvas, padding=16)
+        page.set_content(content)
+        hours = self.model.quiet_hours
+        enabled = tk.BooleanVar(window, hours.enabled)
+        start = tk.StringVar(window, hours.start)
+        end = tk.StringVar(window, hours.end)
+        name = tk.BooleanVar(window, hours.allow_name_pulses)
+        error = tk.StringVar(window)
+        ttk.Label(content, text="Use local time (24-hour HH:MM). Alerts stay visible during quiet hours.",
+                  wraplength=310).pack(anchor="w", pady=(0, 8))
+        ttk.Checkbutton(content, text="Enable quiet hours", variable=enabled).pack(anchor="w")
+        for title, value in (("Start", start), ("End", end)):
+            row = ttk.Frame(content)
+            row.pack(fill="x", pady=(6, 0))
+            ttk.Label(row, text=title, width=7).pack(side="left")
+            ttk.Entry(row, width=8, textvariable=value).pack(side="left")
+        ttk.Checkbutton(content, text="Allow name-alert pulses during quiet hours",
+                        variable=name).pack(anchor="w", pady=(8, 0))
+        ttk.Label(content, textvariable=error, wraplength=310).pack(anchor="w", pady=(6, 0))
+
+        def save():
+            try:
+                options = QuietHours(enabled.get(), start.get().strip(), end.get().strip(), name.get())
+            except ValueError as exc:
+                error.set(str(exc))
+                return
+            previous = self.model.quiet_hours
+            self.model.quiet_hours = options
+            if not self.persist():
+                self.model.quiet_hours = previous
+                error.set("Could not save quiet hours.")
+                return
+            if self.prism:
+                self.prism.set_alert_pulses(self.model.prism_pulses, options)
+            self.update_quiet_hours_label()
+            window.destroy()
+
+        controls = ttk.Frame(content)
+        controls.pack(anchor="e", pady=(8, 0))
+        ttk.Button(controls, text="Save", command=save).pack(side="left")
+        ttk.Button(controls, text="Cancel", command=window.destroy).pack(side="left", padx=(6, 0))
+        window.bind("<Escape>", lambda event: window.destroy())
+        window.bind("<Return>", lambda event: save())
+        content.update_idletasks()
+        fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
 
     def acknowledge(self, event=None):
         if self.foreground_key is not None:

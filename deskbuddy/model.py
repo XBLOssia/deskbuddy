@@ -9,6 +9,7 @@ import secrets
 import time
 
 from .idle_clock import ClockOptions
+from .quiet_hours import QuietHours
 
 
 PRIORITY = {"name": 0, "timer": 0, "calendar": 0, "input": 1, "reply": 2}
@@ -106,6 +107,7 @@ class Model:
         self.usage_recovering = False
         self.reduced_motion = False
         self.prism_pulses = False
+        self.quiet_hours = QuietHours()
         self.prism_idle_sleep = False
         self.prism_idle_minutes = DEFAULT_IDLE_SLEEP_MINUTES
         self.idle_clock = ClockOptions()
@@ -377,6 +379,7 @@ class Model:
         return {"version": 1, "timer": timer, "countdown_run": self.countdown_run,
                 "alerts": [asdict(a) for a in self.alerts if a.kind == "timer" and not a.simulated],
                 "reduced_motion": self.reduced_motion, "prism_pulses": self.prism_pulses,
+                "quiet_hours": asdict(self.quiet_hours),
                 "prism_idle_sleep": self.prism_idle_sleep, "prism_idle_minutes": self.prism_idle_minutes,
                 "idle_clock": asdict(self.idle_clock),
                 "comfyui_port": self.comfyui_port, "lm_studio_port": self.lm_studio_port}
@@ -432,6 +435,7 @@ class Model:
         if type(pulses) is not bool:
             raise ValueError("Invalid prism pulse preference")
         model.prism_pulses = pulses
+        model.quiet_hours = QuietHours.restore(data.get("quiet_hours", {}))
         idle_sleep = data.get("prism_idle_sleep", False)
         idle_minutes = data.get("prism_idle_minutes", DEFAULT_IDLE_SLEEP_MINUTES)
         if (type(idle_sleep) is not bool or type(idle_minutes) is not int or

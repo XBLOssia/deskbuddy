@@ -66,6 +66,8 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - Diogenes V2, with an animated white/cobalt default and four static status pot designs.
 - A local pet changer: select the included pets, import sprite sheets or appearance manifests, and delete imported copies.
 - Gentle animation is on by default. Turn it off for a steady display.
+- **Pet & Display → Quiet hours** keeps priority alerts steady on the prism at
+  selected times, with an optional exception for name-alert pulses.
 - Local timer/settings persistence in `.local/state.json`.
 
 Try **10 sec test**, then **Approval**, then **Test name alert**. Acknowledging

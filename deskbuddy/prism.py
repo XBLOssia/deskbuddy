@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .connectivity import COMFYUI_OFFLINE, CONNECTION_STATES, SERVICE_OFFLINE
 from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
+from .quiet_hours import QuietHours
 from .system_load import LOAD_MASK
 
 CODEX_STATES = {"CODEX WORKING", "CODEX READY", "CODEX INTERRUPTED"}
@@ -124,6 +125,7 @@ class PrismLink:
         self.symbol_style = None
         self.symbols_supported = None
         self.alert_pulses = False
+        self.quiet_hours = QuietHours()
         self.usage_animation = False
         self.status_loop_supported = None
         self.idle_sleep_minutes = 0
@@ -227,10 +229,11 @@ class PrismLink:
         if changed:
             self.wake.set()
 
-    def set_alert_pulses(self, enabled):
+    def set_alert_pulses(self, enabled, quiet_hours=QuietHours()):
         with self.lock:
-            changed = self.alert_pulses != enabled
+            changed = self.alert_pulses != enabled or self.quiet_hours != quiet_hours
             self.alert_pulses = enabled
+            self.quiet_hours = quiet_hours
         if changed:
             self.wake.set()
 
@@ -343,15 +346,20 @@ class PrismLink:
                     schedule = self.schedule
                     display_mode = self.display_mode
                     style = self.symbol_style
-                    pulses = self.alert_pulses and (state in NAME_STATES or state == 'TIMER DONE')
+                    alert_pulses = self.alert_pulses
+                    quiet_hours = self.quiet_hours
                     motion_enabled = self.usage_animation
                     animate_usage = motion_enabled and state in USAGE_MOTION_STATES
                     idle_minutes = self.idle_sleep_minutes
                     countdown, armed = self.countdown, self.armed_countdown
                     load_flags = self.load_flags
                     queued_jobs = self.queued_jobs
-                    timer_pulses = self.alert_pulses
                     idle_clock = self.clock_config
+                quiet = alert_pulses and quiet_hours.active_at(time.time())
+                pulses = alert_pulses and (
+                    state in NAME_STATES and (not quiet or quiet_hours.allow_name_pulses)
+                    or state == 'TIMER DONE' and not quiet
+                )
                 if style and (style != sent_style or time.monotonic() >= refresh_style):
                     pack, legend = style
                     response = self.exchange(f"{self.key}\tSYMBOLS\t{pack}\t{legend}\n")
@@ -503,6 +511,8 @@ class PrismLink:
                         if countdown:
                             run, deadline, duration = countdown
                             remaining = max(0, min(duration, math.ceil((deadline - elapsed_time()) * 1000)))
+                            # The board keeps this choice if it finishes the run offline.
+                            timer_pulses = alert_pulses and not quiet_hours.active_at(time.time() + remaining / 1000)
                             fields += f"\t{run}\t{remaining}\t{duration}\t{int(timer_pulses)}"
                         else:
                             fields += "\t-\t0\t0\t0"
