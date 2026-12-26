@@ -7,12 +7,14 @@ from datetime import timezone
 
 from deskbuddy.schedule_settings import read_schedule, write_schedule
 from deskbuddy.app import App
+from deskbuddy.prism_devices import PrismDevice
 
 
 class ScheduleSettingsTest(unittest.TestCase):
     def test_unavailable_solar_event_holds_last_target_and_retries(self):
         app = App.__new__(App)
-        app.prism = unittest.mock.Mock()
+        link = unittest.mock.Mock()
+        app.prism_links = {"primary": link}
         app.schedule = unittest.mock.Mock()
         app.schedule.target.side_effect = ValueError('unavailable')
         app.schedule_config = {'mode': 'solar'}
@@ -21,7 +23,7 @@ class ScheduleSettingsTest(unittest.TestCase):
         app.schedule_last_check = 0
         with patch('deskbuddy.app.time.monotonic', return_value=100):
             app.update_brightness_schedule()
-        app.prism.set_schedule.assert_not_called()
+        link.set_schedule.assert_not_called()
         self.assertIn('holding last brightness', app.schedule_error)
         with patch('deskbuddy.app.time.monotonic', return_value=159):
             app.update_brightness_schedule()
@@ -32,7 +34,9 @@ class ScheduleSettingsTest(unittest.TestCase):
 
     def test_solar_wire_slot_is_opaque_and_stable(self):
         app = App.__new__(App)
-        app.prism = unittest.mock.Mock()
+        first, second = unittest.mock.Mock(), unittest.mock.Mock()
+        app.prism_links = {"primary": first, "second": second}
+        app.prism_devices = {key: PrismDevice(key, key, Path(".")) for key in app.prism_links}
         app.schedule = unittest.mock.Mock()
         app.schedule.target.return_value = ('night', 10, '202611260600_night_12345678')
         app.schedule_config = {'mode': 'solar', 'revision': 'a' * 32}
@@ -41,13 +45,15 @@ class ScheduleSettingsTest(unittest.TestCase):
         app.schedule_last_check = 0
         with patch('deskbuddy.app.time.monotonic', return_value=100):
             app.update_brightness_schedule()
-        level, slot = app.prism.set_schedule.call_args.args
+        level, slot = first.set_schedule.call_args.args
+        second.set_schedule.assert_called_once_with(level, slot)
         self.assertEqual(level, 10)
         self.assertRegex(slot, r'^[0-9a-f]{24}$')
         self.assertNotIn('20261126', slot)
         with patch('deskbuddy.app.time.monotonic', return_value=101):
             app.update_brightness_schedule()
-        self.assertEqual(app.prism.set_schedule.call_args.args[1], slot)
+        self.assertEqual(first.set_schedule.call_args.args[1], slot)
+        self.assertEqual(second.set_schedule.call_args.args[1], slot)
 
     def test_round_trip_and_disabled_preserves_values(self):
         with tempfile.TemporaryDirectory() as directory, patch('deskbuddy.brightness_schedule.ZoneInfo', return_value=timezone.utc):

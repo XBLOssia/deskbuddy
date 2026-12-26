@@ -90,6 +90,7 @@ def graph_art(mode, history, main=False):
     return image.quantize(colors=64)
 
 
+@lru_cache(maxsize=12)
 def graph_png(mode, history, main=False):
     image = graph_art(mode, history, main)
     buffer = BytesIO()

@@ -130,7 +130,11 @@ class PrismLink:
         self.display_mode = None
         self.symbol_style = None
         self.symbols_supported = None
+        self.robot_supported = None
         self.alert_pulses = False
+        self.effects = ("default", "default")
+        self.alternate_brief = False
+        self.flash_supported = None
         self.quiet_hours = QuietHours()
         self.usage_animation = False
         self.status_loop_supported = None
@@ -162,7 +166,8 @@ class PrismLink:
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
-    def set_snapshot(self, snapshot, *, countdown=None, load_flags=0, queued_jobs=0):
+    def set_snapshot(self, snapshot, *, countdown=None, load_flags=0, queued_jobs=0,
+                     effects=("default", "default"), alternate_brief=False):
         if snapshot[0] not in STATES or type(load_flags) is not int or not 0 <= load_flags <= LOAD_MASK:
             return
         if type(queued_jobs) is not int or not 0 <= queued_jobs <= MAX_QUEUED_JOBS:
@@ -172,8 +177,11 @@ class PrismLink:
             snapshot += (0,) * (6 - len(snapshot))
         with self.lock:
             changed = (snapshot != self.snapshot or countdown != self.countdown or
-                       load_flags != self.load_flags or queued_jobs != self.queued_jobs)
+                       load_flags != self.load_flags or queued_jobs != self.queued_jobs or effects != self.effects
+                       or alternate_brief != self.alternate_brief)
             if changed:
+                self.effects = effects
+                self.alternate_brief = alternate_brief
                 self.snapshot = snapshot
                 self.countdown = countdown
                 self.load_flags = load_flags
@@ -407,6 +415,8 @@ class PrismLink:
                     display_mode = self.display_mode
                     style = self.symbol_style
                     alert_pulses = self.alert_pulses
+                    effect, timer_effect = self.effects
+                    alternate_brief = self.alternate_brief
                     quiet_hours = self.quiet_hours
                     motion_enabled = self.usage_animation
                     animate_usage = motion_enabled and state in USAGE_MOTION_STATES
@@ -416,8 +426,14 @@ class PrismLink:
                     queued_jobs = self.queued_jobs
                     idle_clock = self.clock_config
                     idle_graph, default_graph = self.graph_config
-                quiet = alert_pulses and quiet_hours.active_at(time.time())
-                pulses = alert_pulses and (
+                if self.flash_supported is None and (effect in ("twice", "repeat") or timer_effect in ("twice", "hold")):
+                    cap = self.exchange(f"{self.key}\tCAPS FLASH\n") if supports_count else b"ERR"
+                    if cap not in (b"OK FLASH", b"ERR"):
+                        raise OSError("Unexpected prism alert capability response.")
+                    self.flash_supported = cap == b"OK FLASH"
+                quiet = quiet_hours.active_at(time.time())
+                flash = not quiet or (state in NAME_STATES and quiet_hours.allow_name_pulses)
+                pulses = (alert_pulses if effect == "default" else effect in ("twice", "repeat")) and (
                     state in NAME_STATES and (not quiet or quiet_hours.allow_name_pulses)
                     or state == 'TIMER DONE' and not quiet
                 )
@@ -427,6 +443,8 @@ class PrismLink:
                     if response not in (b"OK SYMBOLS", b"ERR"):
                         raise OSError("Unexpected prism symbol response.")
                     self.symbols_supported = response == b"OK SYMBOLS"
+                    if pack == "robot" and self.symbols_supported and self.robot_supported is not True:
+                        self.robot_supported = self.exchange(f"{self.key}\tCAPS ROBOT\n") == b"OK ROBOT"
                     sent_style, refresh_style = style, time.monotonic()+30
                 if queued_jobs or state in COMFYUI_STATES:
                     if self.comfyui_supported is None:
@@ -570,7 +588,12 @@ class PrismLink:
                                else 'V6' if supports_count else 'V5' if pulses else 'V4')
                     fields = f"{level}\t{slot}\t{mode}"
                     if supports_count:
-                        fields += f"\t{int(pulses or animate_usage)}\t{pending}"
+                        pulse_flag = int(pulses or animate_usage)
+                        if self.flash_supported and flash and state in (
+                                NAME_STATES | CALENDAR_STATES | {"TIMER DONE", "INPUT NEEDED", "INPUT TEST",
+                                                               "CLAUDE READY", "CODEX READY", "REPLY TEST"}):
+                            pulse_flag = {"repeat": 2, "twice": 4 if alternate_brief else 3}.get(effect, pulse_flag)
+                        fields += f"\t{pulse_flag}\t{pending}"
                     if supports_badge:
                         fields += f"\t{parked}"
                     if supports_sleep:
@@ -581,8 +604,15 @@ class PrismLink:
                             run, deadline, duration = countdown
                             remaining = max(0, min(duration, math.ceil((deadline - elapsed_time()) * 1000)))
                             # The board keeps this choice if it finishes the run offline.
-                            timer_pulses = alert_pulses and not quiet_hours.active_at(time.time() + remaining / 1000)
-                            fields += f"\t{run}\t{remaining}\t{duration}\t{int(timer_pulses)}"
+                            quiet_at_end = quiet_hours.active_at(time.time() + remaining / 1000)
+                            enabled = alert_pulses if timer_effect == "default" else timer_effect in ("repeat", "twice")
+                            timer_flag = int(enabled and not quiet_at_end)
+                            if self.flash_supported:
+                                if timer_effect == "twice":
+                                    timer_flag = 4 if quiet_at_end else 3
+                                elif timer_effect == "hold":
+                                    timer_flag = 5
+                            fields += f"\t{run}\t{remaining}\t{duration}\t{timer_flag}"
                         else:
                             fields += "\t-\t0\t0\t0"
                     if self.load_supported:
@@ -616,7 +646,9 @@ class PrismLink:
                     self.sync_idle_graph(default_graph, main=True)
             except OSError:
                 sent_style = None
+                self.flash_supported = None
                 self.symbols_supported = None
+                self.robot_supported = None
                 supports_count = None
                 supports_codex = None
                 supports_badge = None

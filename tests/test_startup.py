@@ -5,9 +5,26 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from deskbuddy import startup
+from deskbuddy.instance import desktop_instance
 
 
 class WindowsStartupTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows notification area")
+    def test_one_publisher_per_directory_and_repeat_launch_opens_once(self):
+        with TemporaryDirectory() as folder:
+            with desktop_instance(folder) as poll:
+                with desktop_instance(Path(folder) / "other") as other:
+                    self.assertFalse(other())
+                with desktop_instance(folder, activate=False) as login:
+                    self.assertIsNone(login)
+                self.assertFalse(poll())
+                with desktop_instance(folder.upper()) as duplicate:
+                    self.assertIsNone(duplicate)
+                self.assertTrue(poll())
+                self.assertFalse(poll())
+            with desktop_instance(folder) as reopened:
+                self.assertFalse(reopened())
+
     def test_source_command_uses_windowless_python_and_quotes_paths(self):
         with TemporaryDirectory() as folder:
             root = Path(folder) / "Desk Buddy Project"

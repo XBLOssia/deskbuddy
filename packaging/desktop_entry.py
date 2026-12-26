@@ -29,7 +29,7 @@ def verify_ui():
     from tkinter import ttk
     from types import SimpleNamespace
     from unittest.mock import patch
-    from deskbuddy.app import App, px
+    from deskbuddy.app import App, LocalWatcherDialog, px
     from deskbuddy.codex_activity import ActivityScope
     from deskbuddy.codex_usage import UsageProbe
     from deskbuddy.model import load_state
@@ -55,7 +55,15 @@ def verify_ui():
         root.geometry(f'{px(410)}x{px(350)}')
         root.update()
         assert int(preview_card.grid_info()['column']) == 0 and app.diagnostic_buddy.size == 146
+        app.display_nav.invoke()
+        root.update()
+        assert int(app.display_buddy.master.grid_info()['column']) == 0
         root.geometry(f'{px(790)}x{px(400)}')
+        root.update()
+        assert int(app.display_buddy.master.grid_info()['column']) == 1
+        assert app.prisms_nav.winfo_viewable()
+        app.prisms_nav.invoke()
+        assert app.active_section == 'prism'
         app.sources_nav.invoke()
         root.update()
         canvas = app.page.canvas
@@ -81,20 +89,32 @@ def verify_ui():
         assert app.claude_receiver is None and app.claude_scope.mode == 'off'
         claude_window.destroy()
         origin = app.source_buttons['ComfyUI']
-        with patch('deskbuddy.app.simpledialog.askinteger', return_value=8188), patch(
-                'deskbuddy.app.ComfyUIMonitor') as monitor:
+        def set_watcher(button, port, previously_enabled):
+            observed = []
+            def set_dialog():
+                dialog = next(w for w in root.winfo_children() if isinstance(w, LocalWatcherDialog))
+                observed.append((dialog.enabled.get(), dialog.entry.instate(['disabled'])))
+                dialog.enabled.set(port is not None)
+                dialog.update_port()
+                if port is not None:
+                    dialog.port.set(str(port))
+                dialog.ok()
+            root.after(100, set_dialog)
+            button.invoke()
+            assert observed == [(previously_enabled, not previously_enabled)]
+
+        with patch('deskbuddy.app.ComfyUIMonitor') as monitor:
             from deskbuddy.comfyui import QueueReport
             monitor.return_value.snapshot = QueueReport(False)
-            origin.invoke()
+            set_watcher(origin, 8188, False)
             assert app.source_labels['ComfyUI'][1].cget('text') == 'Offline'
             monitor.return_value.snapshot = QueueReport(True, 1, 2)
             app.render()
             assert app.source_labels['ComfyUI'][1].cget('text') == '1 running · 2 queued'
             lm_button = app.source_buttons['LM Studio']
-            with patch('deskbuddy.app.simpledialog.askinteger', return_value=1234), patch(
-                    'deskbuddy.app.LMStudioMonitor') as lm:
+            with patch('deskbuddy.app.LMStudioMonitor') as lm:
                 lm.return_value.status = 'Offline'
-                lm_button.invoke()
+                set_watcher(lm_button, 1234, False)
                 assert app.source_labels['LM Studio'][1].cget('text') == 'Offline'
                 assert app.model.comfyui_work and app.model.connection_issue is None
                 monitor.return_value.snapshot = QueueReport(True)
@@ -105,12 +125,19 @@ def verify_ui():
                 app.render()
                 assert app.model.connection_issue is None
                 assert app.source_labels['LM Studio'][1].cget('text') == 'Online'
-            with patch('deskbuddy.app.simpledialog.askinteger', return_value=0):
-                lm_button.invoke()
+            set_watcher(lm_button, None, True)
             assert app.source_labels['LM Studio'][1].cget('text') == 'Off'
             lm.return_value.close.assert_called_once()
-        with patch('deskbuddy.app.simpledialog.askinteger', return_value=0):
-            origin.invoke()
+            monitor.return_value.snapshot = QueueReport(False)
+            app.render()
+            assert app.model.connection_issue.service == 'ComfyUI'
+            set_watcher(origin, 0, True)
+            monitor.return_value.close.assert_called_once()
+            assert app.model.comfyui is None and app.model.connection_issue is None
+            assert load_state(app.state_path).comfyui_port == 0
+            assert app.source_labels['ComfyUI'][1].cget('text') == 'Off'
+            set_watcher(origin, None, False)
+            monitor.assert_called_once_with(8188)
         origin = app.source_buttons['Codex']
         origin.focus_force()
         root.update()
@@ -165,8 +192,20 @@ def verify_ui():
         app.pet_choice.set(app.pet_entries["robot"])
         app.choose_pet()
         assert app.library.selected() == "robot" and floating_idle() != original
+        app.view_choice.set('Character')
+        app.choose_view()
+        for section, preview in app.prism_previews.items():
+            app.show_section(section)
+            app.render()
+            assert preview.pet is None and not preview.symbol_view
+            assert any(preview.type(item) == 'polygon' for item in preview.find_all())
+            assert footer_text(preview) == ['IDLE']
+        app.show_section('display')
         app.pet_choice.set(app.pet_entries["diogenes"])
         app.choose_pet()
+        assert all(p.pet is app.prism_pet for p in app.prism_previews.values())
+        app.view_choice.set('Symbol')
+        app.choose_view()
         assert floating_idle() == original
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'No internet connection'
@@ -317,7 +356,7 @@ def verify_ui():
         app.close_compact()
         app.open_prism_sleep()
         sleep_window = next(window for window in root.winfo_children()
-                            if isinstance(window, tk.Toplevel) and window.title() == 'Prism idle display')
+                            if isinstance(window, tk.Toplevel) and window.title() == 'Layouts, clock & carousel')
 
         def descendants(widget):
             for child in widget.winfo_children():
@@ -451,7 +490,16 @@ def verify_ui():
         carousel_window = app.idle_display_window
         widgets = list(descendants(carousel_window))
         default_display, idle_display = [w for w in widgets if isinstance(w, ttk.Combobox)][:2]
-        default_display.set('Carousel')
+        from deskbuddy.carousel_editor import CarouselEditor
+        editor = next(w for w in widgets if isinstance(w, CarouselEditor))
+        editor.master.select(editor)
+        original = default_display.get()
+        editor.select()
+        root.after(200, root.quit)
+        root.mainloop()
+        assert default_display.get() == original and original != "Carousel"
+        editor.use.invoke()
+        assert default_display.get() == "Carousel"
         idle_display.set('Keep default display')
         root.after(200, root.quit)
         root.mainloop()
@@ -465,9 +513,20 @@ def verify_ui():
         root.after(200, root.quit)
         root.mainloop()
         assert any(widget.find_withtag('prism_graph') for widget in widgets if isinstance(widget, tk.Canvas))
+        editor.add("cpu")
+        editor.duration.set("9")
+        editor.move(-1)
+        assert editor.options(True).views == ("idle", "main", "cpu", "split")
+        assert editor.options(True).intervals == (15, 15, 9, 15)
+        editor.remove()
+        assert editor.options(True).views == ("idle", "main", "split")
+        editor.duration.set("5")
+        editor.apply_all()
+        assert editor.options(True).intervals == (5, 5, 5)
         next(w for w in widgets if isinstance(w, ttk.Button) and w.cget('text') == 'Save').invoke()
         settings = load_state(app.state_path)
         assert settings.carousel.enabled and settings.keep_default_display and not settings.idle_graph
+        assert settings.carousel.intervals == (5, 5, 5)
         assert settings.default_graph == 'gpu_pet'
         app.open_prism_setup()
         app.open_brightness_schedule()
@@ -540,6 +599,118 @@ def verify_ui():
         assert mode.get() == 'Sunrise / sunset' and zone.get() == 'Minneapolis'
         latitude, longitude = [widget for widget in descendants(reopened) if type(widget) is ttk.Entry][-2:]
         assert latitude.get() == '45.1' and not latitude.instate(('readonly',))
+        reopened.destroy()
+
+        # Roster-only fixtures exercise the editor without opening a network link.
+        from deskbuddy.prism_devices import PrismDevice, PRIMARY
+        from deskbuddy.prism_settings import PrismSettings
+        kitchen = "b" * 32
+        app.prism_devices_store.write({
+            PRIMARY: PrismDevice(PRIMARY, "Desk", Path(directory)),
+            kitchen: PrismDevice(kitchen, "Kitchen", Path(directory) / "prisms" / kitchen),
+        })
+        app.prisms_nav.invoke()
+        app.reload_prisms(kitchen)
+        root.update()
+        assert not app.prism_links
+
+        def room_editor():
+            window = app.edit_prism_display()
+            window.geometry("510x325")
+            root.update()
+            assert "Kitchen" in window.title()
+            widgets = list(descendants(window))
+            buttons = {w.cget("text"): w for w in widgets if isinstance(w, (ttk.Button, ttk.Checkbutton))}
+            combos = [w for w in widgets if isinstance(w, ttk.Combobox)]
+            entries = [w for w in widgets if type(w) is ttk.Entry]
+            return window, buttons, combos, entries
+
+        window, buttons, combos, entries = room_editor()
+        combos[0].set("Symbol")
+        combos[1].set("CPU only")
+        combos[2].set("Screen off")
+        buttons["Fixed brightness (%)"].invoke()
+        entries[1].delete(0, "end")
+        entries[1].insert(0, "101")
+        buttons["Save"].invoke()
+        assert window.winfo_exists() and not app.selected_prism().settings.saved()
+        entries[1].delete(0, "end")
+        entries[1].insert(0, "0")
+        buttons["Save"].invoke()
+        expected = PrismSettings(view="symbol", default="cpu", idle="blank", brightness=0)
+        assert app.prism_devices_store.read()[kitchen].settings == expected
+        assert app.prism_devices[PRIMARY].settings == PrismSettings()
+        app.show_section("diagnostics")
+        app.diagnostic_picker.current(app.diagnostic_ids.index(kitchen))
+        app.diagnostic_picker.event_generate("<<ComboboxSelected>>")
+        root.update()
+        assert app.diagnostic_target == kitchen
+        assert "Kitchen" in app.diagnostic_title.cget("text")
+        assert app.diagnostic_buddy.symbol_view
+        app.name_alert()
+        assert footer_text(app.diagnostic_buddy) == ["NAME TEST", "1 ALERT"]
+        app.prism_devices_store.rename(kitchen, "Pantry")
+        app.reload_prisms(kitchen)
+        assert app.diagnostic_target == kitchen and "Pantry" in app.diagnostic_picker.get()
+        assert app.model.attention().foreground.simulated
+        app.diagnostic_picker.current(1)
+        app.diagnostic_picker.event_generate("<<ComboboxSelected>>")
+        root.update()
+        assert app.diagnostic_target == "desktop" and not app.model.attention().foreground
+        app.prism_devices_store.rename(kitchen, "Kitchen")
+        app.reload_prisms(kitchen)
+        app.prisms_nav.invoke()
+        window, buttons, combos, entries = room_editor()
+        assert combos[0].get() == "Symbol" and entries[1].get() == "0"
+        buttons["Use shared settings"].invoke()
+        buttons["Cancel"].invoke()
+        assert app.selected_prism().settings == expected
+        window, buttons, combos, entries = room_editor()
+        buttons["Use shared settings"].invoke()
+        buttons["Save"].invoke()
+        assert app.prism_devices_store.read()[kitchen].settings == PrismSettings()
+        from deskbuddy.alert_rules import AlertRules, INTERRUPTS, Routing
+        root.deiconify()
+        root.update()
+
+        def rules_window(shared=False):
+            w = app.edit_alert_rules() if shared else app.edit_prism_routing()
+            w.geometry("510x325")
+            root.update()
+            widgets = list(descendants(w))
+            buttons = {c.cget("text"): c for c in widgets if isinstance(c, (ttk.Button, ttk.Checkbutton))}
+            combos = [c for c in widgets if isinstance(c, ttk.Combobox)]
+            assert buttons["Save"].winfo_viewable() and buttons["Cancel"].winfo_viewable()
+            return w, buttons, combos
+
+        window, buttons, combos = rules_window(True)
+        buttons["None"].invoke()
+        buttons["Save"].invoke()
+        assert load_state(app.state_path).alert_rules == AlertRules(tuple(INTERRUPTS))
+        window, buttons, combos = rules_window()
+        assert "Kitchen" in window.title()
+        buttons["Claude Code"].invoke()
+        tabs = next(w for w in descendants(window) if isinstance(w, ttk.Notebook))
+        tabs.select(1)
+        assert combos[0].instate(("disabled",))
+        buttons["Follow shared alert rules"].invoke()
+        buttons["Name + calendar"].invoke()
+        combos[1].set("Pulse twice")
+        buttons["Save"].invoke()
+        expected = AlertRules(tuple(k for k in INTERRUPTS if k not in ("name", "calendar")), (("calendar", "twice"),))
+        assert app.prism_devices_store.read()[kitchen].routing == Routing(("claude",), expected)
+        assert app.prism_devices_store.read()[PRIMARY].routing == Routing()
+        window, buttons, combos = rules_window()
+        assert combos[1].get() == "Pulse twice"
+        buttons["Mirror everything"].invoke()
+        buttons["Cancel"].invoke()
+        assert app.selected_prism().routing.rules == expected
+        window, buttons, combos = rules_window()
+        buttons["Mirror everything"].invoke()
+        buttons["Save"].invoke()
+        assert app.selected_prism().routing == Routing()
+        app.test_selected_prism()
+        assert app.active_section == "diagnostics" and app.diagnostic_target == kitchen
         app.close()
 
 if __name__ == '__main__':

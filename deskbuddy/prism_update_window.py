@@ -11,14 +11,14 @@ from .prism_update import FirmwareUpdateError, install, provision, read_image, u
 from .window_layout import ScrollPane, fit_window
 
 
-def open_prism_update(parent, local_dir):
+def open_prism_update(parent, local_dir, *, name="Prism", usb_port="COM3"):
     window = tk.Toplevel(parent)
-    window.title("Desk Buddy — Prism firmware")
+    window.title(f"Desk Buddy — {name} firmware")
     page = ScrollPane(window)
     panel = ttk.Frame(page.canvas, padding=16)
     page.set_content(panel)
     pairing = load_pairing(Path(local_dir) / "prism.json")
-    port = tk.StringVar(window, "COM3")
+    port = tk.StringVar(window, usb_port)
     status = tk.StringVar(window)
     messages = Queue()
     busy = False
@@ -100,7 +100,7 @@ def open_prism_update(parent, local_dir):
         except (OSError, FirmwareUpdateError) as exc:
             status.set(str(exc) if isinstance(exc, FirmwareUpdateError) else "Desk Buddy could not open that firmware file.")
             return
-        if messagebox.askyesno("Update the prism?", f"Install {Path(filename).name} over Wi-Fi? The prism will restart.",
+        if messagebox.askyesno("Update the prism?", f"Install {Path(filename).name} over Wi-Fi on {name}? It will restart.",
                                parent=window):
             start(lambda: install(pairing[0], key, image, lambda msg: messages.put((False, msg))),
                   "Firmware updated. The prism restarted and reconnected.", "Connecting to the prism…")

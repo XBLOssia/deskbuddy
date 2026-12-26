@@ -24,6 +24,7 @@ from .model import Model, SESSION_LABELS, load_state, save_state
 from .idle_clock import ClockArtwork, image_tools, pet_tiles
 from .idle_graphs import EMPTY_HISTORY, GRAPH_MODES, PET_MODES, graph_png, graph_preview
 from .idle_clock_window import open_idle_clock_window
+from .instance import desktop_instance
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
 from .claude_activity import configure_hooks as configure_claude_hooks, receiver as claude_receiver
 from .codex_approvals import ApprovalObserver
@@ -32,14 +33,22 @@ from .codex_usage import UsageMonitor, UsageProbe, UsageReading, UsageTransition
 from .comfyui import DEFAULT_PORT as COMFYUI_DEFAULT_PORT, ComfyUIMonitor
 from .lm_studio import DEFAULT_PORT as LM_STUDIO_DEFAULT_PORT, LMStudioMonitor
 from .connection_icons import draw_connection_icon
-from .connectivity import NetworkMonitor, connection_issue
+from .connectivity import NetworkMonitor
+from .diagnostics import Feed, IdleDelay, activity
+from .alert_rules import Routing
+from .routing import RoomRouter
+from .routing_window import open_routing_window
 from .google_calendar import GoogleCalendarSync
 from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
 from .pet_library import PetLibrary
 from .paths import asset_root, data_root
 from .schedule_settings import make_schedule, read_schedule, write_schedule
-from .prism import CLAUDE_STATES, MAX_QUEUED_JOBS, PrismLink, countdown_snapshot, display_snapshot, load_pairing
+from .prism import CLAUDE_STATES, MAX_QUEUED_JOBS, PrismLink
+from .prism_devices import PrismDevices
+from .prism_pair_window import open_prism_pair
+from .prism_settings_window import open_prism_settings
 from .prism_preview import ORDINARY, draw_footer, screen_mode
+from .prism_settings import PrismSettings
 from .prism_update_window import open_prism_update
 from .prism_view import read_view, write_view
 from .quiet_hours import QuietHours
@@ -129,6 +138,39 @@ def button(parent, text, command, primary=False, **kwargs):
                      font=(FONT, 10, "bold"), cursor="hand2", takefocus=True,
                      highlightthickness=2, highlightbackground=parent.cget("bg"),
                      highlightcolor=TEXT, disabledforeground="#7a8994", **options)
+
+
+class LocalWatcherDialog(simpledialog.Dialog):
+    """Display the saved on/off state separately from the suggested port."""
+
+    def __init__(self, parent, name, port, default):
+        self.name, self.default = name, default
+        self.enabled = tk.BooleanVar(parent, value=bool(port))
+        self.port = tk.StringVar(parent, value=str(port or default))
+        super().__init__(parent, f"{name} watcher")
+
+    def body(self, master):
+        toggle = ttk.Checkbutton(master, text=f"Watch {self.name} on this PC",
+                                 variable=self.enabled, command=self.update_port)
+        toggle.grid(row=0, column=0, columnspan=2, sticky="w", pady=6)
+        ttk.Label(master, text="Local port").grid(row=1, column=0, sticky="w")
+        self.entry = ttk.Entry(master, textvariable=self.port, width=10)
+        self.entry.grid(row=1, column=1, sticky="e")
+        ttk.Label(master, text=f"Default {self.default} · Enter 0 to turn off").grid(
+            row=2, column=0, columnspan=2, pady=6)
+        self.update_port()
+        return self.entry if self.enabled.get() else toggle
+
+    def update_port(self):
+        self.entry.configure(state="normal" if self.enabled.get() else "disabled")
+
+    def validate(self):
+        value = self.port.get().strip() if self.enabled.get() else "0"
+        if not value.isdecimal() or len(value) > 5 or int(value) > 65535:
+            messagebox.showerror("Invalid port", "Enter a port from 0 to 65535.", parent=self)
+            return False
+        self.result = int(value)
+        return True
 
 
 class Buddy(tk.Canvas):
@@ -293,6 +335,8 @@ class Buddy(tk.Canvas):
         offset = dy
         tint = {"idle": MINT, "working": BLUE, "attention": AMBER,
                 "name": PINK, "done": MINT, "exhausted": AMBER, "recovery": MINT}[mood]
+        if low_usage and mood in ("idle", "working"):
+            tint = "#ff5e5e"
         self.create_oval(36, 33, 204, 201, outline="#264249", width=1)
         self.create_oval(61, 190, 179, 204, fill="#09151c", outline="")
         self.create_line(79, 160 + offset, 67, 185 + offset, fill=tint, width=10, capstyle="round")
@@ -323,7 +367,8 @@ class Buddy(tk.Canvas):
             self.create_oval(175, 31, 220, 76, fill=tint, outline="")
             symbol = {"attention": "!", "name": "?", "working": "···"}[mood]
             self.create_text(197, 53, text=symbol, fill=BG, font=(FONT, 21, "bold"))
-        self.create_text(120, 223, text="DESK BUDDY", fill="#7eaca9", font=(FONT, 8, "bold"))
+        if not self.prism:
+            self.create_text(120, 223, text="DESK BUDDY", fill="#7eaca9", font=(FONT, 8, "bold"))
         scale = px(self.size) / 240
         self.scale("all", 0, 0, scale, scale)
         # Canvas coordinates scale, but line widths are separate pixel values.
@@ -331,9 +376,16 @@ class Buddy(tk.Canvas):
             for item in self.find_all():
                 if "width" in self.itemconfigure(item) and self.type(item) != "text":
                     self.itemconfigure(item, width=max(1, round(scale * float(self.itemcget(item, "width")))))
-        if mood == "exhausted":
-            self.usage_in_motion = animate and sign_step < 5
-            self.draw_closed_sign(sign_step)
+        if usage_scene:
+            timing = exhausted_frame_ms()
+            if recovering:
+                timing = recovery_frame_ms(timing)
+            frame = closing_frame(elapsed, len(timing) + 1, timing) if animate else len(timing)
+            self.usage_in_motion = frame < len(timing)
+            if recovering:
+                frame = len(timing) - frame
+            if not recovering or frame:
+                self.draw_closed_sign(frame * 5 // len(timing))
 
     def draw_closed_sign(self, step):
         y = 48 + min(step, 5) * 18
@@ -344,10 +396,11 @@ class Buddy(tk.Canvas):
 
 
 class App:
-    def __init__(self, root, state_path, pet_sheet=None, pet_config=None):
+    def __init__(self, root, state_path, pet_sheet=None, pet_config=None, *, activation=None):
         global UI_SCALE
         UI_SCALE = max(1.0, round(root.winfo_fpixels("1i") / 96 * 4) / 4)
         self.root, self.state_path = root, Path(state_path)
+        self.activation = activation
         self.message = "Changes to the timer are saved on this PC."
         bundled = asset_root() / "assets" / "pets" / "diogenes" / "appearance.json"
         self.prism_pet = PetAppearance(root, bundled)
@@ -379,15 +432,21 @@ class App:
         self.foreground_key = None
         self.prism_setup = None
         self.prism_update_window = None
+        self.prism_pair_window = None
+        self.prism_devices_store = PrismDevices(self.state_path.parent)
+        self.prism_devices = {}
+        self.prism_links = {}
+        self.prism_registry_error = ""
         self.name_window = None
         self.calendar_window = None
         self.idle_display_window = None
         self.quiet_hours_window = None
         self.clock_error = ""
-        self.carousel_rotation = CarouselRotation()
-        self.carousel_view = None
-        self.preview_idle_key = None
-        self.preview_idle_since = time.monotonic()
+        self.room_rotations = {}
+        self.room_routers = {}
+        self.idle_delays = {}
+        self.diagnostic_target = None
+        self.diagnostic_timer = None
         self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
                               if sys.platform == "win32" else None)
         self.name_listener = None
@@ -454,11 +513,6 @@ class App:
         except (ValueError, OSError, TypeError) as exc:
             self.schedule_storage_ok = False
             self.schedule_error = f'Brightness schedule not loaded; original retained: {exc}'
-        pairing = load_pairing(self.state_path.parent / "prism.json")
-        self.prism = PrismLink(*pairing) if pairing else None
-        if self.prism:
-            self.prism.set_alert_pulses(self.model.prism_pulses, self.model.quiet_hours)
-            self.sync_prism_idle()
         self.view_path = self.state_path.parent / 'prism_view.json'
         self.view_storage_ok = True
         try:
@@ -468,10 +522,7 @@ class App:
             self.view_storage_ok = False
             self.message = f'Prism view settings could not load; original retained. ({exc})'
         self.view_mode = saved_view or 'character'
-        if self.prism and saved_view:
-            self.prism.set_display_mode(saved_view)
-        if self.prism and self.schedule_config and not self.schedule_config['enabled']:
-            self.prism.set_schedule(None, None, force_clear=True)
+        self.reload_prisms()
         self.started = self.model.timer.finished or self.model.timer.running or (
             self.model.timer.value != (self.model.timer.duration if self.model.timer.mode == "down" else 0))
         root.title("Desk Buddy — desktop prototype")
@@ -500,6 +551,9 @@ class App:
                   selectbackground=[("readonly", BG)], selectforeground=[("readonly", TEXT)])
         style.configure("Buddy.Horizontal.TProgressbar", troughcolor=BG, background=MINT,
                         bordercolor=BG, lightcolor=MINT, darkcolor=MINT, thickness=px(12))
+        style.configure("Prism.Treeview", background=BG, fieldbackground=BG, foreground=TEXT, rowheight=px(24))
+        style.configure("Prism.Treeview.Heading", background=EDGE, foreground=TEXT)
+        style.map("Prism.Treeview", background=[("selected", EDGE)], foreground=[("selected", TEXT)])
         self.root.option_add("*TCombobox*Listbox.background", BG)
         self.root.option_add("*TCombobox*Listbox.foreground", TEXT)
 
@@ -518,7 +572,8 @@ class App:
         self.alert_nav = button(navigation, "Alerts", self.open_alert_queue, padx=6, pady=4)
         self.display_nav = button(navigation, "Pet & Display", lambda: self.show_section("display"), padx=6, pady=4)
         self.sources_nav = button(navigation, "Sources", lambda: self.show_section("sources"), padx=6, pady=4)
-        for item in (self.overview_nav, self.alert_nav, self.display_nav, self.sources_nav):
+        self.prisms_nav = button(navigation, "Prisms", self.show_prism, padx=6, pady=4)
+        for item in (self.overview_nav, self.alert_nav, self.display_nav, self.sources_nav, self.prisms_nav):
             item.pack(side="left", padx=(0, 4))
         floating = button(navigation, "Floating view", self.open_compact, padx=6, pady=4)
         floating.pack(side="right")
@@ -547,7 +602,13 @@ class App:
     def resize_navigation(self, event, floating):
         if event.widget != self.root:
             return
-        if event.width < px(500):
+        width = px(24) + sum(nav.winfo_reqwidth() + px(4) for nav in
+                             (self.overview_nav, self.alert_nav, self.display_nav, self.sources_nav, self.prisms_nav))
+        if event.width < width:
+            self.prisms_nav.pack_forget()
+        elif not self.prisms_nav.winfo_manager():
+            self.prisms_nav.pack(side="left", padx=(0, px(4)))
+        if event.width < width + floating.winfo_reqwidth():
             floating.pack_forget()
         elif not floating.winfo_manager():
             floating.pack(side="right")
@@ -562,7 +623,8 @@ class App:
                 section.grid()
             else:
                 section.grid_remove()
-        for key, nav in (("overview", self.overview_nav), ("display", self.display_nav), ("sources", self.sources_nav)):
+        for key, nav in (("overview", self.overview_nav), ("display", self.display_nav),
+                         ("sources", self.sources_nav), ("prism", self.prisms_nav)):
             nav.config(bg=MINT if key == name else EDGE, fg=BG if key == name else TEXT)
         self.page.canvas.yview_moveto(0)
         self.page.canvas.xview_moveto(0)
@@ -709,13 +771,13 @@ class App:
     def build_display(self, display):
         display.columnconfigure(0, weight=1)
         left = self.card(display, row=0, column=0, sticky="ew")
-        label(left, "PRISM VIEW", 10, MINT, True).pack(anchor="w", pady=(12, 3))
+        label(left, "SHARED DISPLAY", 10, MINT, True).pack(anchor="w", pady=(0, 3))
         self.view_choice = tk.StringVar(value='Symbol' if self.view_mode == 'symbol' else 'Character')
         self.view_select = ttk.Combobox(left, textvariable=self.view_choice,
                                        values=('Character', 'Symbol'), state='readonly', width=24)
         self.view_select.pack(fill='x')
         self.view_select.bind('<<ComboboxSelected>>', self.choose_view)
-        label(left, 'Symbol view uses the selected icon pack. Character view uses Diogenes. The clock uses your selected pet.',
+        label(left, 'Both views follow the selected built-in pet. Imported pets use Diogenes for prism status artwork.',
               9, MUTED, wraplength=265, justify='left').pack(anchor='w', pady=(3, 0))
         label(left, "PET", 10, MINT, True).pack(anchor="w", pady=(12, 3))
         self.pet_choice = tk.StringVar()
@@ -728,10 +790,13 @@ class App:
         self.delete_pet_button = button(controls, "Delete…", self.delete_pet, padx=8)
         self.delete_pet_button.pack(side="right")
         self.update_pet_choices()
-        button(left, "Brightness schedule…", self.open_brightness_schedule, padx=8).pack(anchor="w", pady=(5, 0))
-        button(left, "Clock placement & idle display…", self.open_prism_sleep, padx=8).pack(anchor="w", pady=(5, 0))
+        label(left, "LAYOUT & BRIGHTNESS", 10, MINT, True).pack(anchor="w", pady=(12, 0))
+        button(left, "Layouts, clock & carousel…", self.open_prism_sleep, padx=8).pack(fill="x", pady=(5, 0))
+        button(left, "Brightness schedule…", self.open_brightness_schedule, padx=8).pack(fill="x", pady=(5, 0))
+        label(left, "ALERTS & MOTION", 10, MINT, True).pack(anchor="w", pady=(12, 0))
+        button(left, "Shared alert rules…", self.edit_alert_rules, padx=8).pack(fill="x", pady=(5, 0))
         self.prism_pulses = tk.BooleanVar(value=self.model.prism_pulses)
-        tk.Checkbutton(left, text="Pulse prism on priority alerts", variable=self.prism_pulses,
+        tk.Checkbutton(left, text="Pulse by default for names and timers", variable=self.prism_pulses,
                        command=self.change_prism_pulses, bg=CARD, fg=TEXT,
                        selectcolor=BG, activebackground=CARD, activeforeground=TEXT,
                        font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
@@ -742,10 +807,18 @@ class App:
         tk.Checkbutton(left, text="Gentle animation", variable=self.motion, command=self.change_motion,
                        bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD,
                        activeforeground=TEXT, font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
-        label(left, "Prism preview", 10, MUTED, True).pack(anchor="w", pady=(10, 3))
-        self.display_buddy = self.make_prism_preview(left)
+        preview = self.card(display, row=0, column=1, sticky="n")
+        label(preview, "Shared preview", 10, MUTED, True).pack(anchor="w", pady=(0, 3))
+        self.display_buddy = self.make_prism_preview(preview)
         self.display_buddy.bind("<Button-1>", self.open_reply_badge)
         self.display_buddy.pack(anchor="w")
+
+        def layout(event):
+            wide = event.width >= left.winfo_reqwidth() + px(285)
+            preview.grid_configure(row=0 if wide else 1, column=1 if wide else 0, sticky="n" if wide else "ew")
+            self.display_buddy.resize(240 if wide else 160)
+
+        display.bind("<Configure>", layout)
 
     def show_prism(self):
         self.show_section("prism")
@@ -758,19 +831,52 @@ class App:
     def build_prism(self, prism):
         prism.columnconfigure(0, weight=1)
         panel = self.card(prism, row=0, column=0, sticky="ew")
-        self.prism_back = button(panel, "‹ Overview", self.leave_prism)
-        self.prism_back.pack(anchor="w")
-        label(panel, "Prism", 15, bold=True).pack(anchor="w", pady=(8, 0))
+        header = tk.Frame(panel, bg=CARD)
+        header.pack(fill="x")
+        self.prism_back = button(header, "‹ Overview", self.leave_prism, padx=6)
+        self.prism_back.pack(side="left")
+        button(header, "Add prism…", self.open_prism_pair, padx=8).pack(side="right")
+        label(panel, "Prisms", 15, bold=True).pack(anchor="w", pady=(8, 0))
+        table_row = tk.Frame(panel, bg=CARD)
+        table_row.pack(fill="x", pady=(5, 0))
+        self.prism_list = ttk.Treeview(table_row, columns=("name", "status", "routing"), show="headings",
+                                       selectmode="browse", height=3, style="Prism.Treeview")
+        self.prism_list.heading("name", text="Name")
+        self.prism_list.heading("status", text="Connection")
+        self.prism_list.heading("routing", text="Delivery")
+        self.prism_list.column("name", width=100, minwidth=65)
+        self.prism_list.column("status", width=110, minwidth=75)
+        self.prism_list.column("routing", width=80, minwidth=60)
+        self.prism_list.pack(side="left", fill="x", expand=True)
+        scroll = ttk.Scrollbar(table_row, orient="vertical", command=self.prism_list.yview)
+        scroll.pack(side="right", fill="y")
+        self.prism_list.configure(yscrollcommand=scroll.set)
+        self.prism_list.bind("<<TreeviewSelect>>", lambda _: self.render())
+        label(panel, "SELECTED PRISM", 10, MINT, True).pack(anchor="w", pady=(10, 2))
+        actions = tk.Frame(panel, bg=CARD)
+        actions.pack(fill="x")
+        for index, (text, action) in enumerate((
+            ("Display settings…", self.edit_prism_display), ("Sources & alerts…", self.edit_prism_routing),
+            ("Test this prism", self.test_selected_prism), ("Rename…", self.rename_prism),
+        )):
+            button(actions, text, action, padx=8).grid(row=index//2, column=index%2, sticky="w", pady=(4, 0))
         self.prism_status = label(panel, size=10, color=MUTED, anchor="w", justify="left", wraplength=290)
         self.prism_status.pack(fill="x", pady=6)
-        button(panel, "Prism setup…", self.open_prism_setup).pack(anchor="w")
-        button(panel, "Prism firmware…", self.open_prism_update).pack(anchor="w", pady=(6, 0))
+        label(panel, "CONNECTION & FIRMWARE", 10, MINT, True).pack(anchor="w", pady=(8, 3))
+        tools = tk.Frame(panel, bg=CARD)
+        tools.pack(fill="x")
+        for index, (text, action) in enumerate((("Prism setup…", self.open_prism_setup),
+                                                ("Change address…", self.change_prism_address),
+                                                ("Prism firmware…", self.open_prism_update))):
+            button(tools, text, action, padx=8).grid(row=index//2, column=index%2, sticky="w", pady=(4, 0))
 
     def build_sources(self, sources):
         sources.columnconfigure(0, weight=1)
         panel = self.card(sources, row=0, column=0, sticky="ew")
         panel.columnconfigure(0, weight=1)
         label(panel, "Sources", 15, bold=True).grid(row=0, column=0, sticky="w")
+        button(panel, "Route to prisms…", self.show_prism, padx=6, pady=2).grid(
+            row=0, column=1, columnspan=2, sticky="e")
         self.source_labels = {}
         self.source_buttons = {}
         self.source_windows = {}
@@ -873,7 +979,8 @@ class App:
     def build_diagnostics(self, diagnostics):
         diagnostics.columnconfigure(0, weight=1)
         preview = self.card(diagnostics, row=0, column=1, sticky="n")
-        label(preview, "Prism preview", 10, MUTED, True).pack(anchor="w", pady=(0, 5))
+        self.diagnostic_title = label(preview, "Shared preview", 10, MUTED, True, wraplength=210, justify="left")
+        self.diagnostic_title.pack(anchor="w", pady=(0, 5))
         self.diagnostic_buddy = self.make_prism_preview(preview)
         self.diagnostic_buddy.pack()
         self.diagnostic_buddy.bind("<Button-1>", self.open_reply_badge)
@@ -887,6 +994,13 @@ class App:
 
         diagnostics.bind("<Configure>", layout)
         label(tests, "TRY THE SIGNALS", 10, BLUE, True).pack(anchor="w")
+        label(tests, "Send tests to", 10, MUTED).pack(anchor="w", pady=(7, 2))
+        self.diagnostic_picker = ttk.Combobox(tests, state="readonly", width=25)
+        self.diagnostic_picker.pack(fill="x")
+        self.diagnostic_picker.bind("<<ComboboxSelected>>", self.choose_diagnostic_target)
+        self.refresh_diagnostic_targets()
+        label(tests, "Changing destinations clears tests. Each prism still follows its source and alert rules.",
+              10, MUTED, wraplength=290, justify="left").pack(anchor="w", pady=(4, 0))
         signals = tk.Frame(tests, bg=CARD)
         signals.pack(fill="x", pady=(10, 0))
         self.demo_session = tk.StringVar(value="Coding")
@@ -918,6 +1032,21 @@ class App:
         self.session_summary = label(tests, size=10, color=MUTED, justify="left", wraplength=290)
         self.session_summary.pack(anchor="w")
 
+    def refresh_diagnostic_targets(self):
+        self.diagnostic_ids = (None, "desktop", *self.prism_devices)
+        self.diagnostic_picker.configure(values=("All prisms", "Desktop only",
+                                                 *(f"Prism · {d.name}" for d in self.prism_devices.values())))
+        if self.diagnostic_target not in self.diagnostic_ids:
+            self.diagnostic_target = "desktop"
+            self.reset_test_signals()
+        self.diagnostic_picker.current(self.diagnostic_ids.index(self.diagnostic_target))
+
+    def choose_diagnostic_target(self, event=None):
+        index = self.diagnostic_picker.current()
+        if index >= 0 and self.diagnostic_target != self.diagnostic_ids[index]:
+            self.diagnostic_target = self.diagnostic_ids[index]
+            self.clear_simulations()
+
     def build_menu(self):
         menu = tk.Menu(self.root)
         view = tk.Menu(menu, tearoff=False)
@@ -936,10 +1065,10 @@ class App:
             view.add_checkbutton(label="Start at Windows sign-in", variable=self.start_at_login,
                                  state=state, command=self.toggle_startup)
         view.add_command(label="Alert queue…", accelerator="F6", command=self.open_alert_queue)
-        view.add_command(label="Prism idle display…", command=self.open_prism_sleep)
+        view.add_command(label="Layouts, clock & carousel…", command=self.open_prism_sleep)
         view.add_separator()
-        for name, section in (("Overview", "overview"), ("Display", "display"),
-                              ("Diagnostics", "diagnostics")):
+        for name, section in (("Overview", "overview"), ("Pet & Display", "display"),
+                              ("Sources", "sources"), ("Prisms", "prism"), ("Diagnostics", "diagnostics")):
             view.add_command(label=name, command=lambda target=section: self.show_section(target))
         self.root.configure(menu=menu)
 
@@ -966,27 +1095,183 @@ class App:
             preview.symbol_view = mode == 'symbol'
         if self.compact is not None:
             self.compact_buddy.symbol_view = mode == 'symbol'
-        if self.prism:
-            self.prism.set_display_mode(mode)
         self.render()
 
-    def open_prism_setup(self):
+    def reload_prisms(self, select=None):
+        try:
+            devices = self.prism_devices_store.read()
+        except (OSError, ValueError) as exc:
+            self.prism_registry_error = f"Could not load the prism list. {exc}"
+            return
+        self.prism_registry_error = ""
+        pairings = {identity: device.pairing for identity, device in devices.items()}
+        for identity, link in list(self.prism_links.items()):
+            if pairings.get(identity) != (link.host, link.key):
+                link.close()
+                del self.prism_links[identity]
+        for identity, pairing in pairings.items():
+            if pairing and identity not in self.prism_links:
+                link = PrismLink(*pairing)
+                self.prism_links[identity] = link
+            if pairing:
+                fixed = devices[identity].settings.brightness
+                if fixed is not None:
+                    self.prism_links[identity].set_schedule(fixed, f"fixed_{fixed}")
+                elif not self.schedule and not self.schedule_error and (
+                        self.schedule_config or devices[identity].brightness_managed):
+                    self.prism_links[identity].set_schedule(None, None, force_clear=True)
+        self.prism_devices = devices
+        self.schedule_last_check = 0.0
+        if hasattr(self, 'prism_list'):
+            self.refresh_diagnostic_targets()
+            self.refresh_prism_list()
+            if select in devices:
+                self.prism_list.selection_set(select)
+                self.prism_list.see(select)
+            self.update_brightness_schedule()
+            self.render()
+
+    def refresh_prism_list(self):
+        table = self.prism_list
+        for identity in set(table.get_children()) - self.prism_devices.keys():
+            table.delete(identity)
+        for identity, device in self.prism_devices.items():
+            link = self.prism_links.get(identity)
+            values = (device.name, link.status if link else "Not paired",
+                      "Mirror" if device.routing == Routing() else "Custom")
+            if not table.exists(identity):
+                table.insert("", "end", iid=identity, values=values)
+            elif table.item(identity, "values") != values:
+                table.item(identity, values=values)
+        if not table.selection() and self.prism_devices:
+            table.selection_set(next(iter(self.prism_devices)))
+
+    def selected_prism(self):
+        selection = self.prism_list.selection()
+        return self.prism_devices.get(selection[0]) if selection else None
+
+    def test_selected_prism(self):
+        device = self.selected_prism()
+        if device:
+            self.diagnostic_picker.current(self.diagnostic_ids.index(device.id))
+            self.choose_diagnostic_target()
+            self.show_section("diagnostics")
+            self.diagnostic_picker.focus_set()
+
+    def edit_prism_routing(self):
+        device = self.selected_prism()
+        if not device:
+            messagebox.showinfo("Sources & alerts", "Select a paired prism first.", parent=self.root)
+            return
+
+        def save(routing):
+            self.prism_devices_store.set_routing(device.id, routing)
+            self.reload_prisms(device.id)
+
+        return open_routing_window(self.root, self.model.alert_rules, save, device)
+
+    def edit_alert_rules(self, parent=None):
+        def save(rules):
+            previous = self.model.alert_rules
+            self.model.alert_rules = rules
+            if not self.persist():
+                self.model.alert_rules = previous
+                raise ValueError("Could not save the shared alert rules.")
+            self.render()
+
+        return open_routing_window(parent or self.root, self.model.alert_rules, save)
+
+    def edit_prism_display(self):
+        target = self.selected_prism()
+        if not target:
+            messagebox.showinfo("Display settings", "Select a paired prism first.", parent=self.root)
+            return
+
+        def save(settings):
+            self.prism_devices_store.set_display(target.id, settings)
+            self.reload_prisms(target.id)
+
+        return open_prism_settings(self.root, target, self.model, self.view_mode, save,
+                                   self.make_prism_preview, self.draw_sample_clock)
+
+    def open_prism_pair(self):
+        if self.prism_pair_window is not None and self.prism_pair_window.winfo_exists():
+            self.prism_pair_window.lift()
+            return
+        try:
+            self.prism_pair_window = open_prism_pair(
+                self.root, self.prism_devices_store, self.reload_prisms,
+                lambda port: self.open_prism_setup(unpaired=True, port=port))
+        except ImportError:
+            messagebox.showerror("Prism pairing unavailable", "Prism pairing requires the USB serial package.",
+                                 parent=self.root)
+
+    def rename_prism(self):
+        target = self.selected_prism()
+        if not target:
+            return
+        name = simpledialog.askstring("Rename prism", "Prism name", initialvalue=target.name, parent=self.root)
+        if name is None:
+            return
+        try:
+            self.prism_devices_store.rename(target.id, name)
+            self.reload_prisms(target.id)
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Could not rename prism", str(exc), parent=self.root)
+
+    def change_prism_address(self):
+        target = self.selected_prism()
+        pairing = target.pairing if target else None
+        if not pairing:
+            return
+        address = simpledialog.askstring("Change prism address", f"IP address for {target.name}",
+                                         initialvalue=pairing[0], parent=self.root)
+        if address is None:
+            return
+        try:
+            self.prism_devices_store.change_address(target.id, address)
+            self.reload_prisms(target.id)
+        except (OSError, ValueError, KeyError) as exc:
+            messagebox.showerror("Could not change prism address", str(exc), parent=self.root)
+
+    def open_prism_setup(self, *, unpaired=False, port=""):
+        target = None if unpaired else self.selected_prism()
         if self.prism_setup is not None and self.prism_setup.winfo_exists():
             self.prism_setup.lift()
+            if self.prism_setup_target != target:
+                messagebox.showinfo("Prism setup is open", "Close the current setup before opening another prism.",
+                                    parent=self.prism_setup)
             return
         try:
             from firmware.prism_test.setup_prism import open_prism_setup
-            self.prism_setup = open_prism_setup(self.root, self.state_path.parent)
+            remembered_port, mac = target.usb_details() if target else ("", "")
+            self.prism_setup_target = target
+            self.prism_setup = open_prism_setup(
+                self.root, target.directory if target else self.state_path.parent,
+                name=target.name if target else "Unpaired prism",
+                usb_port=port or remembered_port or "COM3", expected_mac=mac,
+                allow_network_trial=target is not None,
+                on_address_changed=(lambda: self.reload_prisms(target.id)) if target else None,
+            )
         except ImportError as exc:
             messagebox.showerror("Prism setup unavailable",
                                  f"Prism setup requires the USB serial package. {exc}", parent=self.root)
 
     def open_prism_update(self):
+        target = self.selected_prism()
+        if target is None:
+            messagebox.showinfo("Prism firmware", "Pair a prism and select it first.", parent=self.root)
+            return
         window = self.prism_update_window
         if window is not None and window.winfo_exists():
             window.lift()
+            if self.prism_update_target != target:
+                messagebox.showinfo("Prism firmware window is open", "Close it before selecting another prism.",
+                                    parent=window)
         else:
-            self.prism_update_window = open_prism_update(self.root, self.state_path.parent)
+            self.prism_update_target = target
+            self.prism_update_window = open_prism_update(self.root, target.directory, name=target.name,
+                                                        usb_port=target.usb_details()[0] or "COM3")
 
     def start_claude_activity(self):
         if self.claude_scope.mode == "project":
@@ -1217,7 +1502,8 @@ class App:
             self.idle_display_window.lift()
             return
         self.idle_display_window = open_idle_clock_window(self.root, self.model, self.save_prism_idle,
-                                                         self.make_prism_preview, self.draw_sample_clock)
+                                                         self.make_prism_preview, self.draw_sample_clock,
+                                                         lambda: self.edit_alert_rules(self.idle_display_window))
 
     def save_prism_idle(self, sleep, minutes, options, graph="", default_graph="",
                         carousel=CarouselOptions(), keep_default=False):
@@ -1234,43 +1520,50 @@ class App:
         self.render()
         return self.clock_error
 
-    def sync_prism_idle(self):
-        if not self.prism:
-            return
-        model, pet = self.model, self.pet
-        options = model.idle_clock
-        view = model.default_graph or options.placement
-        if model.carousel.enabled:
-            view = self.carousel_view or model.carousel.views[0]
-        placement = "idle" if view in GRAPH_MODES else view
-        key = options, pet, placement, model.prism_idle_minutes, model.prism_idle_sleep, model.keep_default_display
-        views = model.carousel.views if model.carousel.enabled else (view,)
-        need_art = not model.prism_idle_sleep or any(v in PET_MODES or v in ("main", "overlay") for v in views)
-        if (key, need_art) == getattr(self, "prism_idle_key", None):
-            return
-        self.prism_idle_key = key, need_art
-        self.clock_error = ""
-        self.prism.set_symbol_style("robot" if pet is None else "diogenes", options.legend)
-        self.prism.set_idle_sleep(model.prism_idle_minutes if model.prism_idle_sleep else 0)
-        if not need_art:
-            self.prism.set_idle_clock()
-        else:
-            try:
-                artwork_key = replace(options, placement="idle"), pet
-                if artwork_key != getattr(self, "clock_payload_key", None):
-                    self.clock_payload = ClockArtwork(*artwork_key).payload()
-                    self.clock_payload_key = artwork_key
-            except (ImportError, OSError, ValueError):
-                self.prism.set_idle_clock()
-                self.clock_error = "Idle clock artwork could not load. Check the image tools and selected pet."
-            else:
-                minutes = 0 if model.keep_default_display else model.prism_idle_minutes
-                self.prism.set_idle_clock(minutes, self.clock_payload, placement=placement, transparent=options.transparent)
+    def sync_prism_displays(self, rooms, history):
+        options, pet = self.model.idle_clock, self.pet
+        carousel = self.model.carousel
+        self.clock_error = self.graph_error = ""
+        for identity, link in self.prism_links.items():
+            room = rooms[identity]
+            views = (carousel.views if carousel.enabled and self.prism_devices[identity].settings.default is None
+                     else (room.default,))
+            artwork = None
+            if room.idle != "blank" or any(v in PET_MODES or v in ("main", "overlay") for v in views):
+                key = replace(options, placement="idle"), pet
+                if key != getattr(self, "clock_payload_key", None):
+                    try:
+                        self.clock_payload = ClockArtwork(*key).payload()
+                    except (ImportError, OSError, ValueError):
+                        self.clock_payload = None
+                    self.clock_payload_key = key
+                artwork = self.clock_payload
+                if artwork is None:
+                    self.clock_error = "Clock artwork could not load. Check the image tools and selected pet."
+            link.set_display_mode(room.view)
+            link.set_alert_pulses(room.pulses, room.quiet)
+            link.set_usage_animation(room.motion)
+            link.set_symbol_style("robot" if pet is None else "diogenes", options.legend)
+            link.set_idle_sleep(room.minutes if room.idle == "blank" else 0)
+            minutes = room.minutes if room.idle not in ("keep", "blank") and artwork is not None else 0
+            link.set_idle_clock(minutes, artwork, placement=room.placement, transparent=options.transparent)
+            for main, mode in zip((False, True), room.graphs):
+                try:
+                    image = graph_png(mode, history, main) if mode else None
+                except (ImportError, OSError, ValueError):
+                    self.graph_error = "Prism graph artwork could not load."
+                    image = None
+                delay = 0 if main or image is None else room.minutes
+                link.set_idle_graph(delay, mode if image else "", image, main=main)
 
-    def make_prism_preview(self, parent):
-        canvas = Buddy(parent, self.prism_pet, prism=True)
+    def set_preview_pet(self, canvas):
+        canvas.pet = None if self.pet is None else self.prism_pet
         canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
         canvas.symbol_view = self.view_mode == "symbol"
+
+    def make_prism_preview(self, parent):
+        canvas = Buddy(parent, prism=True)
+        self.set_preview_pet(canvas)
         return canvas
 
     def preview_clock_art(self, options, owner):
@@ -1287,31 +1580,14 @@ class App:
         history = self.load_monitor.history.snapshot(time.monotonic())
         return history if isinstance(history, tuple) else EMPTY_HISTORY
 
-    def sync_prism_graphs(self, history, default_graph):
-        modes = self.model.idle_graph, default_graph
-        current = modes, history, self.model.prism_idle_minutes
-        if current == getattr(self, "sent_graphs", None):
-            return
-        self.graph_error = ""
-        for main, mode in zip((False, True), modes):
-            try:
-                if mode:
-                    minutes = 0 if main else self.model.prism_idle_minutes
-                    self.prism.set_idle_graph(minutes, mode, graph_png(mode, history, main), main=main)
-                else:
-                    self.prism.set_idle_graph(main=main)
-            except (ImportError, OSError, ValueError):
-                self.prism.set_idle_graph(main=main)
-                self.graph_error = "Prism graph artwork could not load."
-        self.sent_graphs = current
-
-    def draw_graph(self, canvas, mode, history, snapshot, *, main=False, offline=False, queued=0):
+    def draw_graph(self, canvas, mode, history, snapshot, *, main=False, offline=False, queued=0, motion=None):
         from PIL import ImageTk
         if mode in PET_MODES and (not hasattr(canvas, "graph_pet_tiles") or canvas.graph_pet_source is not self.pet):
             canvas.graph_pet_tiles = pet_tiles(self.pet, True)
             canvas.graph_pet_source = self.pet
         image = graph_preview(mode, history, getattr(canvas, "graph_pet_tiles", None),
-                              int(time.monotonic() * 1000), not self.model.reduced_motion, offline, main=main)
+                              int(time.monotonic() * 1000), not self.model.reduced_motion if motion is None else motion,
+                              offline, main=main)
         size = (canvas.unit(240), canvas.unit(240))
         if image.size != size:
             image = image.resize(size, image_tools()[0].Resampling.NEAREST)
@@ -1324,11 +1600,14 @@ class App:
             draw_footer(canvas, snapshot, "main", offline=offline, queued=queued)
 
     def draw_sample_clock(self, canvas, options, activity, sleep, offline, graph="", default_graph="",
-                          *, after_delay=None):
+                          *, after_delay=None, view_mode=None, motion=None):
         state, mood = {"Idle": ("IDLE", "idle"), "Working": ("CODEX WORKING", "working"),
                        "Input needed": ("INPUT NEEDED", "attention")}[activity]
-        canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
-        canvas.symbol_view = self.view_mode == "symbol"
+        self.set_preview_pet(canvas)
+        if view_mode is not None:
+            canvas.symbol_view = view_mode == "symbol"
+        if motion is None:
+            motion = not self.model.reduced_motion
         if after_delay is None:
             after_delay = options.placement == "idle"
         if after_delay:
@@ -1338,13 +1617,12 @@ class App:
         if mode in ("idle_graph", "default_graph"):
             main = mode == "default_graph"
             self.draw_graph(canvas, default_graph if main else graph, self.graph_history(), snapshot,
-                            main=main, offline=offline)
+                            main=main, offline=offline, motion=motion)
             return
         clock = self.preview_clock_art(options, canvas) if mode in ("overlay", "main", "clock") else None
         if clock is None and mode in ("overlay", "main", "clock"):
             raise ValueError("Clock artwork unavailable")
-        canvas.draw_prism(snapshot, mood,
-                          not self.model.reduced_motion, {}, mode, clock, 0, 0, offline=offline)
+        canvas.draw_prism(snapshot, mood, motion, {}, mode, clock, 0, 0, offline=offline)
 
     def open_brightness_schedule(self):
         window = tk.Toplevel(self.root)
@@ -1464,8 +1742,8 @@ class App:
 
         def save():
             if not self.schedule_storage_ok:
-                if not enabled.get() and self.prism:
-                    self.prism.set_schedule(None, None, force_clear=True)
+                if not enabled.get():
+                    self.clear_prism_schedule()
                     self.schedule = None
                     self.schedule_target_text = ''
                     detail.set('Disable request queued. Move the unreadable settings file aside before saving new settings.')
@@ -1520,9 +1798,9 @@ class App:
                 self.schedule_error = ''
                 self.schedule_target_text = ''
                 self.schedule_last_check = 0.0
-                if not schedule and self.prism:
-                    self.prism.set_schedule(None, None, force_clear=True)
-                message = 'Saved.' if self.prism else 'Saved. Pair the prism to apply this schedule.'
+                if not schedule:
+                    self.clear_prism_schedule()
+                message = 'Saved.' if self.prism_links else 'Saved. Pair a prism to apply this schedule.'
                 if schedule and selected == 'solar':
                     today = datetime.now(timezone.utc).astimezone(ZoneInfo(schedule.zone)).date()
                     rise, setting = schedule.events_on(today)
@@ -1537,7 +1815,7 @@ class App:
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
 
     def update_brightness_schedule(self):
-        if not self.prism or not self.schedule:
+        if not self.prism_links or not self.schedule:
             return
         now = time.monotonic()
         solar_paused = self.schedule_config and self.schedule_config.get('mode') == 'solar' and self.schedule_error
@@ -1553,7 +1831,8 @@ class App:
                 if not isinstance(revision, str) or len(revision) != 32 or any(c not in '0123456789abcdef' for c in revision):
                     raise ValueError('Invalid local solar schedule revision.')
                 slot = hmac.new(bytes.fromhex(revision), slot.encode('ascii'), hashlib.sha256).hexdigest()[:24]
-            self.prism.set_schedule(level, slot)
+            for link in self.shared_brightness_links():
+                link.set_schedule(level, slot)
             self.schedule_target_text = f'Schedule target: {level}% (USB override may be active)'
             self.schedule_error = ''
         except (ValueError, OverflowError) as exc:
@@ -1562,10 +1841,19 @@ class App:
                 reason = 'Astral is not installed' if str(exc).startswith('Sunrise/sunset scheduling needs Astral') else 'sunrise/sunset unavailable for this date'
                 self.schedule_error = f'Solar schedule paused ({reason}); holding last brightness. Retrying in one minute.'
                 return
-            self.prism.set_schedule(None, None, force_clear=True)
+            self.clear_prism_schedule()
             self.schedule = None
             self.schedule_target_text = ''
             self.schedule_error = f'Brightness schedule paused: {exc}'
+
+    def shared_brightness_links(self):
+        for identity, link in self.prism_links.items():
+            if self.prism_devices[identity].settings.brightness is None:
+                yield link
+
+    def clear_prism_schedule(self):
+        for link in self.shared_brightness_links():
+            link.set_schedule(None, None, force_clear=True)
 
     def apply_pet(self, key):
         pet = self.library.select(key)
@@ -1574,9 +1862,8 @@ class App:
             self.compact_buddy.pet = pet
             self.compact_buddy.symbol_pack = "robot" if pet is None else "diogenes"
         for preview in self.prism_previews.values():
-            preview.symbol_pack = "robot" if pet is None else "diogenes"
+            self.set_preview_pet(preview)
         self.update_pet_choices()
-        self.sync_prism_idle()
         self.render()
 
     def choose_pet(self, event=None):
@@ -1635,6 +1922,7 @@ class App:
                 self.model.configure_timer(self.task.get(), float(self.minutes.get()),
                                            "up" if self.mode.get() == "Count up" else "down")
             self.model.start_timer()
+            self.cancel_test_timer()
             self.started = True
             self.footer.config(text="Timer started.", fg=MUTED)
             self.changed()
@@ -1652,13 +1940,23 @@ class App:
         self.changed()
 
     def quick_timer(self):
-        if self.started:
+        if self.started or self.diagnostic_timer:
             return
-        self.task.set("Ten-second timer test")
-        self.minutes.set(str(10 / 60))
-        self.mode.set("Countdown")
-        self.show_section("overview")
-        self.start_timer()
+        self.cancel_test_timer()
+        timer = Model(self.model.clock, timer_clock=self.model.timer_clock)
+        timer.configure_timer("Ten-second timer test", 10 / 60, "down")
+        timer.start_timer()
+        self.diagnostic_timer = timer
+        self.render()
+
+    def cancel_test_timer(self):
+        self.diagnostic_timer = None
+        self.model.acknowledge("demo:timer")
+
+    def tick_test_timer(self):
+        if self.diagnostic_timer and self.diagnostic_timer.tick():
+            self.diagnostic_timer = None
+            self.model.notify("demo:timer", "timer", "Time is up", "Ten-second timer test finished.", True)
 
     def simulate(self, status):
         sid = self.demo_session.get()
@@ -1695,30 +1993,27 @@ class App:
             self.model.notify(f"calendar:{event.key}", "calendar", "Calendar event", event.title)
 
     def configure_comfyui(self):
-        port = simpledialog.askinteger(
-            "ComfyUI watcher", "Enter the local ComfyUI port. Enter 0 to turn the watcher off.",
-            parent=self.root, initialvalue=self.model.comfyui_port or COMFYUI_DEFAULT_PORT,
-            minvalue=0, maxvalue=65535,
-        )
-        if port is not None and port != self.model.comfyui_port:
-            if self.comfyui_monitor:
-                self.comfyui_monitor.close()
-            self.model.comfyui_port = port
-            self.comfyui_monitor = ComfyUIMonitor(port) if port else None
-            self.changed()
+        self.configure_local_watcher("ComfyUI", "comfyui", COMFYUI_DEFAULT_PORT, ComfyUIMonitor)
 
     def configure_lm_studio(self):
-        port = simpledialog.askinteger(
-            "LM Studio watcher", "Enter the local LM Studio port. Enter 0 to turn the watcher off.",
-            parent=self.root, initialvalue=self.model.lm_studio_port or LM_STUDIO_DEFAULT_PORT,
-            minvalue=0, maxvalue=65535,
-        )
-        if port is not None and port != self.model.lm_studio_port:
-            if self.lm_studio_monitor:
-                self.lm_studio_monitor.close()
-            self.model.lm_studio_port = port
-            self.lm_studio_monitor = LMStudioMonitor(port) if port else None
-            self.changed()
+        self.configure_local_watcher("LM Studio", "lm_studio", LM_STUDIO_DEFAULT_PORT, LMStudioMonitor)
+
+    def configure_local_watcher(self, name, key, default, monitor_type):
+        setting, attribute = key + "_port", key + "_monitor"
+        previous = getattr(self.model, setting)
+        port = LocalWatcherDialog(self.root, name, previous, default).result
+        if port is None or port == previous:
+            return
+        setattr(self.model, setting, port)
+        if not self.persist():
+            setattr(self.model, setting, previous)
+            messagebox.showerror("Watcher unchanged", f"Could not save {name} settings.", parent=self.root)
+            return
+        monitor = getattr(self, attribute)
+        if monitor:
+            monitor.close()
+        setattr(self, attribute, monitor_type(port) if port else None)
+        self.render()
 
     def microphone_status(self):
         status = self.name_listener.status if self.name_listener else "Off"
@@ -1829,12 +2124,16 @@ class App:
         fit_window(window, content.winfo_reqwidth() + px(20), content.winfo_reqheight() + px(8))
         return window
 
-    def clear_simulations(self):
+    def reset_test_signals(self):
+        self.diagnostic_timer = None
         self.usage_preview = None
         self.connection_preview = None
         self.load_preview = None
         self.test_usage_transition = UsageTransition()
         self.model.clear_simulations()
+
+    def clear_simulations(self):
+        self.reset_test_signals()
         self.changed()
 
     def cycle_usage_test(self):
@@ -1865,8 +2164,6 @@ class App:
 
     def change_prism_pulses(self):
         self.model.prism_pulses = self.prism_pulses.get()
-        if self.prism:
-            self.prism.set_alert_pulses(self.model.prism_pulses, self.model.quiet_hours)
         self.changed()
 
     def update_quiet_hours_label(self):
@@ -1914,9 +2211,8 @@ class App:
                 self.model.quiet_hours = previous
                 error.set("Could not save quiet hours.")
                 return
-            if self.prism:
-                self.prism.set_alert_pulses(self.model.prism_pulses, options)
             self.update_quiet_hours_label()
+            self.render()
             window.destroy()
 
         controls = ttk.Frame(content)
@@ -2074,29 +2370,57 @@ class App:
         self.persist()
         self.render()
 
+    def route_prisms(self, preview, live, queued_jobs, preview_model, live_model):
+        target = self.diagnostic_target
+        settings = {key: device.settings for key, device in self.prism_devices.items()}
+        settings[None] = PrismSettings()
+        now = time.monotonic()
+        carousel = self.model.carousel
+        default = self.model.default_graph or self.model.idle_clock.placement
+        rooms, due, outputs = {}, {}, {}
+        for key, prefs in settings.items():
+            test = key is None or target is None or key == target
+            routing = self.prism_devices[key].routing if key else Routing()
+            rotating = carousel.enabled and prefs.default is None
+            router = self.room_routers.setdefault(key, RoomRouter())
+            output = outputs[key] = router.project(preview_model if test else live_model, preview if test else live,
+                                                   queued_jobs, routing, rotating, now)
+            room = prefs.resolve(self.model, self.view_mode, default)
+            delay = self.idle_delays.setdefault(key, IdleDelay())
+            due[key] = delay.due(now, room, output.feed, output.queued)
+            link = self.prism_links.get(key)
+            paused = (not rotating or due[key] or output.feed.snapshot[0] not in ORDINARY
+                      or bool(link and link.status.startswith("Disconnected")))
+            rotation = self.room_rotations.setdefault(key, CarouselRotation())
+            frame = rotation.view(carousel, now, paused=paused)
+            rooms[key] = replace(room, default=frame) if rotating else room
+        history = self.graph_history() if any(any(room.graphs) for room in rooms.values()) else None
+        if self.prism_links:
+            self.sync_prism_displays(rooms, history)
+            for key, link in self.prism_links.items():
+                outputs[key].feed.send(link, min(MAX_QUEUED_JOBS, outputs[key].queued))
+        selected = self.prism_devices.get(target)
+        if selected:
+            link = self.prism_links.get(target)
+            title = f"{selected.name} · {link.status if link else 'Not paired'}"
+        else:
+            title = "Shared preview" if target is None else "Desktop only"
+        self.diagnostic_title.config(text=title)
+        key = target if selected and self.active_section == "diagnostics" else None
+        return rooms, rooms[key], due[key], history, outputs[key]
+
     def render(self):
         codex = self.usage_monitor.snapshot if self.usage_monitor else UsageProbe()
-        internet, services = self.network_monitor.internet, {"Codex": codex.reachable}
         comfyui = self.model.comfyui = self.comfyui_monitor.snapshot if self.comfyui_monitor else None
         queued_jobs = comfyui.queued if comfyui else 0
-        working = bool(self.model.counts()[0] or self.model.timer.running)
-        if comfyui and not working:
-            services["ComfyUI"] = comfyui.reachable
-        if self.lm_studio_monitor and not working and not self.model.comfyui_work:
-            services["LM Studio"] = {"Online": True, "Offline": False, "Unavailable": False}.get(
-                self.lm_studio_monitor.status)
-        if self.connection_preview:
-            internet = self.connection_preview != "network"
-            services["Codex"] = False
-        self.model.connection_issue = issue = connection_issue(internet, services)
-        live = codex.reading
-        now = self.model.timer_clock()
-        recovering = self.live_usage_transition.observe(live, working, now)
-        usage_transition = self.live_usage_transition if self.usage_preview is None else self.test_usage_transition
-        self.model.codex_usage = live if self.usage_preview is None else self.usage_preview
-        self.model.usage_recovering = recovering if self.usage_preview is None else usage_transition.observe(
-            self.usage_preview, working, now)
-        self.model.usage_closed_working = bool(usage_transition.closed_working)
+        self.tick_test_timer()
+        live, preview = activity(
+            self.model, codex, self.network_monitor.internet,
+            self.lm_studio_monitor.status if self.lm_studio_monitor else None,
+            self.live_usage_transition, self.test_usage_transition,
+            self.usage_preview, self.connection_preview, self.diagnostic_timer)
+        issue = preview.connection_issue
+        working = bool(preview.counts()[0] or preview.timer.running)
         t = self.model.timer
         attention = self.model.attention()
         value = self.model.timer_reading()
@@ -2124,89 +2448,86 @@ class App:
         self.timer_caption.config(text=f"{t.label} · {caption}" if self.started else caption)
         self.start_button.config(text="Pause" if t.running else ("Resume" if self.started and not t.finished else "Start"),
                                  state="disabled" if t.finished else "normal")
-        self.quick_button.config(state="disabled" if self.started else "normal")
+        test_seconds = math.ceil(self.diagnostic_timer.timer_reading()) if self.diagnostic_timer else 0
+        self.quick_button.config(state="disabled" if self.started or self.diagnostic_timer else "normal",
+                                 text=f"Test · {test_seconds}s" if self.diagnostic_timer else "10 sec test")
         for widget in (self.task_entry, self.minute_entry):
             widget.config(state="disabled" if self.started else "normal")
         self.mode_select.config(state="disabled" if self.started else "readonly")
-        mood = self.model.mood(attention)
-        load_flags = self.load_monitor.flags if self.load_preview is None else self.load_preview
-        low_usage = self.model.codex_usage is not None and self.model.codex_usage.level == "near"
-        snapshot = display_snapshot(self.model, self.started, attention, timer_value=value)
-        state, phase, seconds, fraction, count, replies = snapshot
-        graph = self.model.idle_graph
-        # An unread reply alone does not reset the delay.
-        now = time.monotonic()
-        idle_key = (state, phase, seconds, fraction, count - replies, 0 if graph else load_flags, queued_jobs,
-                    self.view_mode, self.model.prism_idle_sleep, self.model.prism_idle_minutes, bool(graph),
-                    self.model.keep_default_display)
-        if self.preview_idle_key != idle_key:
-            self.preview_idle_since = now
-            self.preview_idle_key = idle_key
-        quiet = state == "IDLE" and count == replies and (graph or not load_flags) and not queued_jobs
-        idle_due = (not self.model.keep_default_display and quiet and
-                    now - self.preview_idle_since >= 60 * self.model.prism_idle_minutes)
-        options = self.model.idle_clock
-        carousel = self.model.carousel
-        self.carousel_view = self.carousel_rotation.view(carousel, now, paused=(
-            not carousel.enabled or state not in ORDINARY or idle_due
-            or self.prism is not None and self.prism.status.startswith("Disconnected")
-        ))
-        default_view = self.carousel_view if carousel.enabled else self.model.default_graph or options.placement
-        default_graph = default_view if default_view in GRAPH_MODES else ""
-        if carousel.enabled:
-            options = replace(options, placement="idle" if default_graph else default_view)
-        history = self.graph_history() if graph or default_graph else None
-        if self.prism:
-            self.prism_connection.config(text=f"Prism · {self.prism.status}  ›")
-            self.prism.set_usage_animation(not self.model.reduced_motion)
-            self.prism.set_snapshot(snapshot,
-                                    countdown=countdown_snapshot(self.model), load_flags=load_flags,
-                                    queued_jobs=min(MAX_QUEUED_JOBS, queued_jobs))
-            self.sync_prism_idle()
-            self.sync_prism_graphs(history, default_graph)
-            extra = self.schedule_error or self.schedule_target_text
-            lines = [f"Prism: {self.prism.status}"]
-            timer_status = self.prism.countdown_status()
+        mood = preview.mood(attention)
+        actual_load = self.load_monitor.flags
+        load_flags = actual_load if self.load_preview is None else self.load_preview
+        low_usage = preview.codex_usage is not None and preview.codex_usage.level == "near"
+        test_feed = Feed.capture(preview, self.started or bool(self.diagnostic_timer), attention,
+                                 preview.timer_reading() if self.diagnostic_timer else value, load_flags)
+        live_feed = Feed.capture(live, self.started, live.attention(), value, actual_load)
+        rooms, layout, idle_due, history, output = self.route_prisms(
+            test_feed, live_feed, queued_jobs, preview, live)
+        snapshot = test_feed.snapshot
+        state = snapshot[0]
+        if self.prism_links:
+            connected = sum(link.status == "Connected" for link in self.prism_links.values())
+            self.prism_connection.config(text=f"Prisms · {connected}/{len(self.prism_devices)} connected  ›",
+                                         fg=TEXT if connected else MUTED)
+        else:
+            self.prism_connection.config(text="Prisms · Not paired  ›", fg=MUTED)
+        self.refresh_prism_list()
+        selected = self.selected_prism()
+        link = self.prism_links.get(selected.id) if selected else None
+        extra = self.schedule_error or self.schedule_target_text
+        lines = [self.prism_registry_error] if self.prism_registry_error else []
+        if selected:
+            display = "Custom display" if selected.settings.saved() else "Shared display"
+            delivery = "Custom routing" if selected.routing != Routing() else "Mirroring"
+            lines.append(f"{display} · {delivery}")
+            if selected.settings.brightness is not None:
+                extra = f"Fixed target: {selected.settings.brightness}% (USB override may be active)"
+        if extra:
+            lines.append(extra)
+        if link:
+            if link.flash_supported is False:
+                lines.append("Update firmware for all pulse patterns and offline timer rules.")
+            timer_status = link.countdown_status()
             if timer_status:
                 lines.append(timer_status)
-            if extra:
-                lines.append(extra)
-            if self.model.prism_idle_sleep and self.prism.idle_sleep_supported is False:
+            room = rooms[selected.id]
+            if room.idle == "blank" and link.idle_sleep_supported is False:
                 lines.append("Auto-sleep requires newer prism firmware.")
-            if self.prism.symbols_supported is False and (self.pet is None or
-                    self.model.idle_clock.placement == "overlay" and self.model.idle_clock.face == "analog"):
+            if link.symbols_supported is False and (self.pet is None or
+                    room.placement == "overlay" and self.model.idle_clock.face == "analog"):
                 lines.append("Pet symbols and analog overlays require newer prism firmware.")
-            clock_status = self.clock_error or self.prism.clock_status
+            elif self.pet is None and room.view == "character" and link.robot_supported is False:
+                lines.append("Update this prism’s firmware to show Original robot in Character view.")
+            clock_status = self.clock_error or link.clock_status
             if isinstance(clock_status, str) and clock_status:
                 lines.append(clock_status)
             if self.graph_error:
                 lines.append(self.graph_error)
-            lines.extend(self.prism.graph_status)
+            lines.extend(link.graph_status)
             lines = [line for line in lines if line]
-            if self.prism.name_label_supported is False:
+            if link.name_label_supported is False:
                 lines.append("The Name Alert label requires newer prism firmware.")
-            if state in CLAUDE_STATES and self.prism.claude_label_supported is False:
+            if state in CLAUDE_STATES and link.claude_label_supported is False:
                 lines.append("Claude Code labels require newer prism firmware.")
-            if self.prism.input_label_supported is False:
+            if link.input_label_supported is False:
                 lines.append("The Input needed label requires newer prism firmware.")
-            if self.prism.calendar_label_supported is False:
+            if link.calendar_label_supported is False:
                 lines.append("Calendar labels require newer prism firmware.")
-            if self.model.codex_usage and self.model.codex_usage.label and self.prism.usage_label_supported is False:
+            if self.model.codex_usage and self.model.codex_usage.label and link.usage_label_supported is False:
                 lines.append("Codex usage labels require newer prism firmware.")
-            if low_usage and self.prism.low_usage_supported is False:
+            if low_usage and link.low_usage_supported is False:
                 lines.append("Red usage artwork requires newer prism firmware.")
-            if not self.model.reduced_motion and self.prism.status_loop_supported is False:
+            if room.motion and link.status_loop_supported is False:
                 lines.append("Prism status loops require newer firmware.")
-            if issue and self.prism.connection_supported is False:
+            if issue and link.connection_supported is False:
                 lines.append("Connection artwork requires newer prism firmware.")
-            if load_flags and self.prism.load_supported is False:
+            if load_flags and link.load_supported is False:
                 lines.append("CPU and GPU indicators require newer prism firmware.")
-            if comfyui and self.prism.comfyui_supported is False:
+            if comfyui and link.comfyui_supported is False:
                 lines.append("ComfyUI labels and queue count require newer prism firmware.")
-            self.prism_status.config(text="\n".join(lines))
-        else:
-            self.prism_connection.config(text="Prism · Not paired  ›", fg=MUTED)
-            self.prism_status.config(text="Prism: not paired" + (f"\n{self.schedule_error}" if self.schedule_error else ''))
+        elif not lines:
+            lines.append("Connect another prism to mirror this display." if self.prism_devices else "No prisms paired.")
+        self.prism_status.config(text="\n".join(lines))
         queue = attention.pending
         current = attention.foreground
         self.foreground_key = current.key if current else None
@@ -2214,7 +2535,7 @@ class App:
         total = len(queue)
         pending = f"{total} pending alert" if total == 1 else f"{total} pending alerts"
         repeats = f"  (×{current.count})" if current and current.count > 1 else ""
-        status = self.model.status(attention)
+        status = preview.status(attention)
         usage = self.model.codex_usage.label if self.model.codex_usage else ""
         connection_label = issue.label if issue else ""
         cpu = "CPU busy" if load_flags & CPU_BUSY else "One logical CPU busy" if load_flags & CORE_BUSY else ""
@@ -2287,19 +2608,29 @@ class App:
         artwork = {"low_usage": low_usage and state not in CLAUDE_STATES and (working or not self.model.comfyui_work),
                    "closed_working": self.model.usage_closed_working,
                    "connection": issue if mood == "connection" else None}
-        if getattr(self, "graph_error", ""):
-            graph = default_graph = ""
-        mode = screen_mode(state, options.placement, self.view_mode == "symbol", idle_due,
-                           self.model.prism_idle_sleep, graph, default_graph)
+        snapshot = output.feed.snapshot
+        state = snapshot[0]
+        prism_mood = output.model.mood(output.attention)
+        prism_art = {"low_usage": bool(output.model.codex_usage and output.model.codex_usage.level == "near"
+                                        and state not in CLAUDE_STATES and (output.model.counts()[0]
+                                        or output.model.timer.running or not output.model.comfyui_work)),
+                     "closed_working": output.model.usage_closed_working,
+                     "connection": output.model.connection_issue if prism_mood == "connection" else None}
+        graph, default_graph = layout.graphs
+        options = replace(self.model.idle_clock, placement=layout.placement)
         canvas = self.prism_previews.get(self.active_section, self.buddy)
+        canvas.symbol_view = layout.view == "symbol"
+        mode = screen_mode(state, options.placement, canvas.symbol_view, idle_due,
+                           layout.idle == "blank", graph, default_graph)
         if mode in ("idle_graph", "default_graph"):
             main = mode == "default_graph"
-            self.draw_graph(canvas, default_graph if main else graph, history, snapshot, main=main, queued=queued_jobs)
+            self.draw_graph(canvas, default_graph if main else graph, history, snapshot, main=main,
+                            queued=output.queued, motion=layout.motion)
         else:
             clock = self.preview_clock_art(options, self) if mode in ("overlay", "main", "clock") else None
             if clock is None and mode in ("main", "clock", "overlay"):
                 mode = "status"
-            canvas.draw_prism(snapshot, mood, not self.model.reduced_motion, artwork, mode, clock, queued_jobs, load_flags)
+            canvas.draw_prism(snapshot, prism_mood, layout.motion, prism_art, mode, clock, output.queued, output.feed.load)
         self.sync_alert_queue(attention)
         if self.compact is not None:
             self.compact_buddy.draw(mood, not self.model.reduced_motion, **artwork)
@@ -2429,6 +2760,13 @@ class App:
         self.compact.destroy()
         self.compact = None
 
+    def consume_prism_completions(self):
+        finished = False
+        for link in self.prism_links.values():
+            if self.model.finish_countdown(link.take_finished_countdown()):
+                finished = True
+        return finished
+
     def refresh(self):
         if not self.running:
             return
@@ -2446,7 +2784,9 @@ class App:
                     self.show_main()
                     self.footer.config(text="The Windows tray icon closed.", fg=AMBER)
                     break
-        prism_finished = self.prism and self.model.finish_countdown(self.prism.take_finished_countdown())
+        if self.activation and self.activation():
+            self.show_main()
+        prism_finished = self.consume_prism_completions()
         if prism_finished or self.model.tick():
             self.persist()
         if self.activity_receiver:
@@ -2487,8 +2827,8 @@ class App:
         if self.name_listener:
             self.name_listener.stop()
             self.name_listener.worker.join(timeout=0.3)
-        if self.prism:
-            self.prism.close()
+        for link in self.prism_links.values():
+            link.close()
         self.root.destroy()
 
 
@@ -2511,8 +2851,8 @@ def main():
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except (AttributeError, OSError):
             pass
-    root = tk.Tk()
     if args.smoke_test:
+        root = tk.Tk()
         with tempfile.TemporaryDirectory(prefix="deskbuddy-smoke-") as temp:
             app = App(root, Path(temp) / "state.json", args.pet_sheet, args.pet_config)
             app.name_alert()
@@ -2520,11 +2860,15 @@ def main():
             root.after(300, app.close)
             root.mainloop()
         print("Both desktop windows rendered successfully.")
-    else:
+        return
+    with desktop_instance(args.state.parent, activate=not args.start_in_tray) as activation:
+        if activation is None:
+            return
+        root = tk.Tk()
         if args.start_in_tray:
             root.withdraw()
         try:
-            app = App(root, args.state, args.pet_sheet, args.pet_config)
+            app = App(root, args.state, args.pet_sheet, args.pet_config, activation=activation)
         except (ValueError, OSError) as exc:
             root.destroy()
             parser.error(str(exc))

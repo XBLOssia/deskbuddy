@@ -105,13 +105,40 @@ def provision(local_dir, pairing_key, port):
             raise FirmwareUpdateError("The prism could not save wireless update setup.")
 
 
-def usb_reply(board):
-    deadline = time.monotonic() + 4
+def usb_reply(board, timeout=4):
+    """Read complete replies even if a different firmware streams without LF."""
+    deadline = time.monotonic() + timeout
+    line = bytearray()
     while time.monotonic() < deadline:
-        line = board.readline().strip()
-        if line.startswith((b"OK ", b"ERR ")):
-            return line
+        # Serial.readline() can wait forever if each byte arrives before
+        # the per-read timeout. Never accept a partial OK as confirmation.
+        byte = board.read(1)
+        if byte == b"\n":
+            reply = bytes(line).strip()
+            if reply.startswith((b"OK ", b"ERR ")):
+                return reply
+            line.clear()
+        elif byte:
+            line.extend(byte)
+            if len(line) > 256:
+                raise FirmwareUpdateError(
+                    "Unexpected USB data. Check the port and install Desk Buddy firmware on a new prism first.")
     raise FirmwareUpdateError("The prism did not respond. Check its USB cable and port.")
+
+
+def check_setup_firmware(board):
+    """Confirm Desk Buddy is listening before sending network credentials."""
+    board.write(b"OTACAPS?\n")
+    if usb_reply(board) != b"OK " + PRODUCT:
+        raise FirmwareUpdateError("Check the port and install current Desk Buddy firmware before Wi-Fi setup.")
+
+
+def usb_error(port, exc):
+    # pyserial wraps the Windows PermissionError inside SerialException.
+    if isinstance(exc, PermissionError) or "PermissionError(13," in str(exc):
+        return (f"Windows denied access to {port}. Wait for USB setup to finish and close "
+                "any serial monitor using this port, then retry.")
+    return str(exc)
 
 
 def receive(sock, count):

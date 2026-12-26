@@ -11,7 +11,7 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 ## What works now
 
 - Overview keeps the pet, timer, and alerts together. The timer expands when started and collapses after reset. Short windows place the alert controls below the pet and timer. **F6** opens the alert queue without scrolling.
-- **Pet & Display** contains pet and prism appearance settings with a prism preview. **Sources** shows each watcher's scope and current status. Choose **Configure…** on its row to change it. Select the **Prism** connection button on Overview for pairing and firmware. **View → Diagnostics** contains test signals.
+- **Pet & Display** shows shared appearance settings alongside the preview on wide windows and above it on narrow windows. **Sources** shows each watcher's scope and status. Choose **Configure…** on its row to change it. Open **Prisms** from the navigation bar, Overview or the View menu for pairing and firmware. **View → Diagnostics** contains test signals.
 - Diogenes V2 artwork with two-pose character loops and three-pose motifs inside fixed symbol tiles.
 - A pet selector with local import and deletion; the selected pet appears in both windows and persists across restarts. See [pet instructions](PETS.md).
 - Optional exported Codex pet PNG artwork via `--pet-sheet`; `--default-buddy` restores the original robot. See [pet integration](PETS.md).
@@ -25,7 +25,24 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 - Keyboard shortcuts while either app window is focused: F1 tests a name alert; F2 shows working; F3 requests approval; F4 shows a ready reply.
 - Local timer and motion-setting persistence. Saved state stays next to the application in `.local/state.json`.
 
-In **View → Diagnostics**, try **Question** for **Coding** and **Approval** for **Writing**. Open
+### Testing one prism
+
+Open **View → Diagnostics** and choose **Send tests to**. Each launch starts
+with **All prisms**. Choose **Desktop only** to leave every prism on live activity,
+or select a named prism to preview its layout and send tests just there. The
+destination also applies to F1–F4. Changing destinations clears simulated
+sessions, alerts, overrides and the test countdown. Renaming a device keeps it
+selected. A disconnected prism receives the current state when it reconnects.
+Room source filters and alert rules apply to test signals as well. Check
+**Prisms → Sources & alerts…** if a selected device stays quiet.
+
+**10 sec test** runs a temporary countdown on the selected destination. It
+leaves the Overview timer settings intact. Starting an Overview timer cancels
+the test countdown. An existing Overview timer disables the test button.
+Use **Clear test signals** to return to live activity without dismissing real
+notices. The desktop queue includes tests and live alerts together.
+
+Try **Question** for **Coding** and **Approval** for **Writing**. Open
 **Alert queue** with **F6** or the button in either companion window. Select
 one entry and use **Resolve test input** to resume just that simulated session.
 **Acknowledge notice** hides the notice. The waiting test request stays in
@@ -252,11 +269,12 @@ final poses. Reduced motion shows the resting or final pose immediately.
 Enable the schedule and enter a daily start and end in the PC's local time.
 An overnight range such as 22:00–07:00 works across midnight. Alert labels and
 the queue remain available. The name-alert exception allows its pulse during
-the schedule when **Pulse prism on priority alerts** is enabled. A countdown
+the schedule when **Pulse by default for names and timers** or an explicit
+name pulse effect is enabled. A countdown
 armed on the prism receives its pulse policy for the expected finish time, so
 it can still show a steady completion if the PC disconnects.
 
-In **Pet & Display → Clock placement & idle display → After idle delay**, choose
+In **Pet & Display → Layouts, clock & carousel → Layout & idle → After idle delay**, choose
 **CPU only**, **GPU only**, **CPU + GPU**, **CPU + pet**, or **GPU + pet**. The
 preview uses the same live history as the prism. Desk Buddy keeps two minutes of
 samples in memory, with gaps for missing readings. The CPU graph uses total CPU
@@ -276,10 +294,13 @@ Foreground alerts take over until cleared. **After idle delay** is a separate
 choice and can show a different graph, the clock, or a blank screen. Use
 **Preview after idle delay** to switch between the two views in settings.
 
-Choose **Carousel** as the default to rotate through at least two selected
-views. Set 5–300 seconds per view and use **Next preview** to step through the
-selection. The carousel pauses while a foreground alert or the after-idle
-display takes over and resumes with the remaining time on the same view.
+Open the **Carousel** tab to preview a sequence without changing the default.
+Use **Add view**, **Remove** and **Move up / down** (or Alt+Up / Alt+Down).
+Keep at least two views. Select a row to set its duration from 5 to 300 seconds.
+**Apply to all** copies that duration to every view. Use **Next preview** to
+step through the sequence. Choose **Use carousel** and **Save** to enable it.
+Each room pauses independently when an allowed alert or the after-idle display
+takes over and resumes with the remaining time on the same view.
 Choose **Keep default display** under **After idle delay** to keep rotating
 while idle. The clock overlay follows the Symbol view setting.
 
@@ -295,6 +316,90 @@ The watch reads activity from the local Claude Code session. The project path
 is checked locally and Desk Buddy receives the event and opaque session ID.
 Codex keeps the Working label when both assistants are active. A completed
 Claude reply uses the existing Finished queue and stays there until dismissed.
+
+### Pairing multiple prisms
+
+With Desk Buddy firmware installed on the new prism, open **Overview →
+Prisms → Add prism…**. Connect the new unit over USB, enter a name and select
+its USB port. Use **Set up Wi‑Fi…** if it has yet to join your network. Choose
+**Pair prism** to verify the display over Wi-Fi and add it to the list.
+
+The manufacturer's clock demo cannot pair with Desk Buddy. Install the
+[prism firmware](../firmware/prism_test/README.md#build-and-upload) over USB
+on each new board first. Setup checks for the firmware before it sends Wi-Fi
+credentials. If Windows denies access to the port, let any in-progress USB
+operation finish and close other serial monitors. If an older copy of Desk
+Buddy is stuck on **Working…**, quit it from the tray before retrying.
+
+By default every paired prism receives the same activity, alerts and timer.
+Each connection retries independently, so an unavailable prism
+can catch up without interrupting the others. If two prisms report the same
+finished countdown, the companion creates one completion notice.
+
+Select a device to rename it, open its setup, or update its firmware. If your
+router assigns it a new address, **Change address…** verifies the existing
+pairing before saving the address. The original single-prism pairing and
+wireless-update enrollment are reused automatically.
+
+### Routing sources and alerts by room
+
+Configure a watcher once under **Sources**. Choose **Route to prisms…** or
+open **Prisms**, select a room and choose **Sources & alerts…**.
+
+1. In **Live sources**, uncheck anything this room should ignore. Codex includes
+   its usage indicators. ComfyUI includes its queue count. CPU / GPU lights
+   are independent of graph layouts. Unchecking Timer clears that board's
+   countdown when connected. Other rooms and the desktop keep running.
+2. In **Alerts & carousel**, leave **Follow shared alert rules** on to inherit
+   changes from **Pet & Display → Shared alert rules…**. Turn it off to edit
+   a separate copy for this room.
+3. For **Interrupt carousel**, choose **All**, **None** or **Name + calendar**,
+   then adjust individual rows. These choices apply when the room uses the
+   carousel. An unchecked reply goes straight to the unread envelope. A fixed
+   default layout still follows the notice's effect setting.
+4. Choose **Save**. **Mirror everything** followed by **Save** restores all
+   sources and shared alert rules without changing the room's display settings.
+
+| Effect | What the room shows |
+| --- | --- |
+| Default | Normal priority and timing, including the existing priority pulse preference. |
+| Keep pulsing | Pulse while the notice is in front. Even a reply stays eligible until cleared. |
+| Pulse twice | Show the notice for about 2.4 seconds, then return to the display or the next notice. An unread reply leaves an envelope. |
+| Steady | Show the notice for its normal duration without pulsing. |
+| Off | Hide this type of notice on this prism, including its envelope. |
+
+Quiet hours still apply to explicit pulse choices. Interruption, usage and
+connection states have carousel checkboxes only. Each room selects the highest
+priority remaining notice. Filtering or timing out a notice leaves the desktop
+queue intact. Acknowledging it there clears it across rooms.
+
+Older firmware accepts filtered activity and timed takeovers while connected.
+Update each prism for the new brightness patterns and to honor brief or
+suppressed timer completions while disconnected. A disconnected prism keeps
+the last countdown instructions it received until it reconnects.
+
+### Display settings by room
+
+New prisms follow **Pet & Display**. In **Prisms**, select a device and open
+**Display settings…**. Check the room name in the title and preview Working,
+the idle view or Input needed. The preview stays on the desktop until you save.
+
+- Choose Character or Symbol, a default layout, an idle layout and a delay.
+  A fixed default layout takes that prism out of the shared carousel. For a
+  clock over the status icon, choose Symbol. The pet and clock design stay shared.
+- Set a fixed brightness from 0 to 100% to replace the shared schedule for
+  this prism. **0% keeps the backlight off even during alerts.** A later USB
+  brightness change takes priority until the target changes. Clear the checkbox
+  to resume the shared schedule or the prism's manual level if scheduling is off.
+- Set gentle animation, alert pulses or quiet hours separately. Quiet hours
+  use the computer's local time and can allow name pulses.
+  [Diagnostics](#testing-one-prism) can send
+  a test to just one room.
+
+Choose **Shared** for one option or clear its override checkbox to follow
+future changes. **Use shared settings** resets the whole form. Choose **Save**
+to apply it or **Cancel** to leave the prism unchanged. Saved options follow
+the device when renamed and apply when it reconnects.
 
 ### Connection indicators
 
@@ -314,9 +419,10 @@ return to live status. **Clear test signals** also ends the simulation.
 
 ### ComfyUI watcher
 
-Open **Sources → ComfyUI → Configure…** and enter the port shown by your local
-ComfyUI instance. The dialog suggests 8000, and standalone installations
-often use 8188. Enter 0 to disable the watcher. The port choice persists.
+Open **Sources → ComfyUI → Configure…**, check **Watch ComfyUI on this PC**
+and enter the port shown by your local instance. The suggested port is 8000.
+Standalone installations often use 8188. Uncheck the watcher or enter 0 to
+disable it. The Sources row will show **Off**. The setting persists.
 
 Desk Buddy reads the loopback queue every three seconds and keeps only the
 running and pending counts. With compatible firmware, the prism displays
@@ -328,7 +434,7 @@ priority, and live Codex work and running timers take priority over ComfyUI.
 
 ### LM Studio availability
 
-In **Sources → LM Studio → Configure…**, enter the local server port
+In **Sources → LM Studio → Configure…**, check **Watch LM Studio on this PC** and enter the local server port
 (usually 1234). The watcher starts off. The selected port persists across
 restarts, and entering 0 disables it.
 
@@ -421,7 +527,7 @@ The override is scoped to the launch environment.
 ## Wireless prism firmware updates
 
 Install the update-capable prism firmware over USB once. With the prism paired
-and its data cable connected, open **Overview → Prism → Prism firmware…**, enter the USB
+and its data cable connected, open **Overview → Prisms → Prism firmware…**, enter the USB
 port, and click **Enable over USB**. The app saves a separate per-prism update
 key beside its local settings.
 
@@ -433,14 +539,14 @@ See the [firmware build instructions](../firmware/prism_test/README.md#build-and
 
 ## Hardware direction
 
-Open **Pet & Display → Clock placement & idle display…** to pick a clock placement.
+Open **Pet & Display → Layouts, clock & carousel…** to pick a clock placement.
 **After idle delay** keeps the existing idle clock behavior. **Clock as main view**
 shows the selected digital or analog face during ordinary activity. **Clock over
 status icon** follows the clock type in **Symbol** view. Digital time appears in the
 upper left with an optional transparent background. Analog hands and dial markings
 sit over the center of the icon at about 42% icon brightness. The footer and badges
 retain their usual colors. Select **Original robot** or **Diogenes** in Pet & Display
-to switch the prism's symbol pack. Both placements yield to foreground
+to switch the prism's character and symbol pack. Both placements yield to foreground
 alerts and return when the alert clears. The digital overlay moves below a ComfyUI
 queue count when needed. Try Working, Idle and Input needed in the settings preview.
 
@@ -472,7 +578,7 @@ older schedules are kept as custom values.
 
 The confirmed target is the **ESP32-S3-LCD-1.3 prism specified by Joe Bentham's desk-buddy repository**. A board has been tested over USB and local Wi-Fi. No board is needed to run the desktop prototype.
 
-The [experimental prism firmware](../firmware/prism_test/README.md) shows Diogenes status artwork, timer snapshots and live Codex activity labels over paired Wi-Fi. The user reports the artwork is readable at desk distance and status colors are harder to distinguish farther away. USB is used for initial Wi-Fi setup and pairing. Tap behavior and viewing-distance legibility still need further testing.
+The [experimental prism firmware](../firmware/prism_test/README.md) shows Diogenes or Original robot, timer snapshots and live Codex activity labels over paired Wi-Fi. The user reports the artwork is readable at desk distance and status colors are harder to distinguish farther away. USB is used for initial Wi-Fi setup and pairing. Tap behavior and viewing-distance legibility still need further testing.
 
 This is tested on Windows. Python/Tk may allow other host platforms later, but macOS/Linux packaging and mixed-DPI monitor movement have not been verified.
 

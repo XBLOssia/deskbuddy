@@ -55,6 +55,10 @@ uint8_t brightness = 100;
 uint8_t actualBrightness = 100;
 uint8_t drivenBrightness = 255;
 bool alertPulses = false;
+uint8_t briefPulses = 0;
+// Timer mode is latched with the run so an unplugged desktop cannot extend a brief alert.
+uint8_t timerEffect = 0;
+constexpr uint32_t briefMs = 2400;
 unsigned long pulseStarted = 0, lastPulseUpdate = 0;
 uint16_t idleSleepMinutes = 0;
 uint8_t loadFlags = 0;
@@ -67,7 +71,7 @@ bool scheduledBrightness = false, manualOverride = false;
 uint8_t scheduledLevel = 100;
 String scheduledSlot;
 bool symbolView = false;
-bool robotSymbols = false;
+bool robotPet = false;
 bool usageAnimation = false;
 uint32_t usageStarted = 0;
 uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
@@ -118,7 +122,7 @@ bool showOverlay() {
 bool showIdleClock(uint32_t now) {
   if (!idleClock.available() || isIdleSleeping(now)) return false;
   if (idleClock.placement == IdleClock::Main && ordinaryClockState()) return true;
-  if (state == "OFFLINE" && clockOffline && !countdown.installed()) return true;
+  if (state == "OFFLINE" && clockOffline && !showLocalCompletion()) return true;
   return !idleSleepMinutes && quietIdle() && idleSleepDue(now, idleSince, idleClock.minutes());
 }
 
@@ -130,7 +134,9 @@ bool showIdleGraph(uint32_t now) {
 
 bool showDefaultGraph(uint32_t now) {
   if (!idleClock.graphMode(true) || isIdleSleeping(now) || showLocalCompletion()) return false;
-  if (state == "OFFLINE") return graphOffline && defaultGraphShown;
+  // A local timer alert clears the drawn frame. While a countdown is
+  // installed only the default graph can be active, even after the alert.
+  if (state == "OFFLINE") return graphOffline && (defaultGraphShown || countdown.installed());
   return ordinaryClockState() && !showIdleClock(now);
 }
 
@@ -175,18 +181,23 @@ bool isConnectionState(const String &value) {
 }
 
 bool showLocalCompletion() {
-  return countdown.finished() && !isNameState(state) &&
+  return countdown.finished() && timerEffect != 5 &&
+         ((timerEffect != 3 && timerEffect != 4) || millis() - countdown.finishedAt() < briefMs) &&
+         !isNameState(state) &&
          state != "CALENDAR TEST" && state != "CALENDAR EVENT";
 }
 
 String displayedState() {
   if (showLocalCompletion()) return "TIMER DONE";
-  if (countdown.installed() && state == "OFFLINE") return "TIMER RUNNING";
+  // Desktop heartbeats can stop before the deadline. Retain the completed
+  // run for reconciliation, but retire its stale activity label.
+  if (countdown.finished() && state == "TIMER RUNNING") return "IDLE";
+  if (countdown.installed() && !countdown.finished() && state == "OFFLINE") return "TIMER RUNNING";
   return state;
 }
 
 unsigned int displayedPending() {
-  return min(100u, pendingAlerts + (countdown.finished() && state != "TIMER DONE" ? 1u : 0u));
+  return min(100u, pendingAlerts + (showLocalCompletion() && state != "TIMER DONE" ? 1u : 0u));
 }
 
 bool writeBacklight(uint8_t percent) {
@@ -222,7 +233,14 @@ void updateDisplayBrightness(unsigned long now) {
   unsigned long elapsed = now - (localAlert ? countdown.finishedAt() : pulseStarted);
   unsigned long period = 4000;
   float depth = .28f;
-  if (isNameState(state)) {
+  if (localAlert ? timerEffect == 3 : briefPulses) {
+    if (elapsed >= briefMs) {
+      writeBacklight(actualBrightness);
+      return;
+    }
+    period = briefMs / 2;
+    depth = .44f;
+  } else if (isNameState(state)) {
     // Two smooth dips, then a steady interval.
     elapsed %= 2400;
     if (elapsed >= 1400) {
@@ -412,14 +430,70 @@ uint8_t usageArtworkFrame() {
   return isUsageRecovery(state) ? USAGE_FRAME_COUNT - 1 - usageFrame : usageFrame;
 }
 
+// Match the original desktop vector character without storing another set
+// of full-size portraits in each OTA slot. Reserve rows 208–239 for text.
+void drawRobot(lgfx::LGFXBase &target, StatusRole role, int dy, bool low, int sign) {
+  const uint16_t ink = target.color565(16, 26, 36);
+  const uint16_t amber = target.color565(255, 203, 140);
+  const uint16_t tint = low ? target.color565(255, 94, 94) :
+    role == WORKING_ART ? target.color565(172, 207, 255) :
+    role == NAME_ART ? target.color565(229, 180, 227) :
+    role == ATTENTION_ART || sign >= 0 ? amber : target.color565(156, 226, 192);
+  target.drawCircle(120, 117, 84, target.color565(38, 66, 73));
+  target.fillEllipse(120, 197, 59, 7, target.color565(9, 21, 28));
+  for (int i = 0; i <= 25; ++i) {
+    target.fillCircle(79 - i/2, 160 + dy + i, 5, tint);
+    target.fillCircle(161 + i/2, 160 + dy + i, 5, tint);
+  }
+  target.fillRoundRect(59, 68 + dy, 123, 112, 21, tint);
+  target.fillRect(118, 48 + dy, 5, 22, tint);
+  target.fillCircle(120, 43 + dy, 7, tint);
+  target.fillRoundRect(77, 91 + dy, 87, 63, 12, ink);
+  for (int x : {100, 140}) {
+    if (role == DONE_ART) {
+      target.drawLine(x - 7, 119 + dy, x, 114 + dy, tint);
+      target.drawLine(x, 114 + dy, x + 7, 119 + dy, tint);
+    } else target.fillEllipse(x, 117 + dy, 4, 7, tint);
+  }
+  if (role == ATTENTION_ART || role == NAME_ART) target.drawCircle(120, 139 + dy, 4, tint);
+  else for (int x = -13; x <= 13; ++x) target.fillRect(120 + x, 141 + dy - x*x/26, 1, 2, tint);
+  if (role == ATTENTION_ART || role == NAME_ART || role == WORKING_ART) {
+    target.fillCircle(197, 53, 22, tint);
+    target.setTextDatum(middle_center);
+    target.setTextColor(ink, tint);
+    target.drawString(role == WORKING_ART ? "..." : role == NAME_ART ? "?" : "!", 197, 53, 2);
+  }
+  if (sign >= 0) {
+    const int y = 48 + sign * 18;
+    target.fillRect(66, y, 109, 31, ink);
+    target.drawRect(66, y, 109, 31, amber);
+    target.setTextDatum(middle_center);
+    target.setTextColor(amber, ink);
+    target.drawString("CLOSED", 120, y+15, 2);
+  }
+}
+
 void drawUsageFrame() {
   const bool working = state == "WORKING / USAGE OUT" || state == "WORKING / OUT TEST";
   const uint8_t art = isUsageRecovery(state) ? 0 : working ? 2 : 1;
   const uint8_t frame = usageArtworkFrame();
   drawnUsageArt = UINT8_MAX;
   if (symbolView) {
-    const ArtworkFrame &image = usage_symbols[robotSymbols][art][frame];
+    const ArtworkFrame &image = usage_symbols[robotPet][art][frame];
     if (display.drawPng(image.data, image.size, 16, 0, 0, 0, 0, 0, 4)) drawnUsageArt = art;
+    return;
+  }
+  if (robotPet) {
+    const int step = isUsageRecovery(state) && !frame ? -1 : frame * 5 / (USAGE_FRAME_COUNT - 1);
+    if (statusSprite.getBuffer() || statusSprite.createSprite(240, 208)) {
+      statusSprite.fillSprite(TFT_BLACK);
+      drawRobot(statusSprite, IDLE_ART, 0, false, step);
+      statusSprite.pushSprite(0, 0);
+    } else {
+      display.fillRect(0, 0, 240, 208, TFT_BLACK);
+      drawRobot(display, IDLE_ART, 0, false, step);
+    }
+    drawnUsageArt = art;
     return;
   }
   const ArtworkFrame &pot = usage_pots[art];
@@ -462,9 +536,12 @@ bool drawStatusArtwork(lgfx::LGFXBase &target, const String &shown, StatusRole r
   const bool working = role == WORKING_ART;
   if (symbolView) {
     const uint8_t row = low ? LOW_SYMBOL_MOTION + working : uint8_t(role);
-    const ArtworkFrame &tile = symbol_tiles[robotSymbols][row][frame];
+    const ArtworkFrame &tile = symbol_tiles[robotPet][row][frame];
     if (!target.drawPng(tile.data, tile.size, 16, 0, 0, 0, 0, 0, 4)) return false;
     if (low) drawnLowArtwork = working ? "SYMBOL WORKING" : "SYMBOL IDLE";
+  } else if (robotPet) {
+    drawRobot(target, role, frame ? status_loops[role].y : 0, low, -1);
+    if (low) drawnLowArtwork = working ? "CHARACTER WORKING" : "CHARACTER IDLE";
   } else {
     const int dx = frame ? status_loops[role].x : 0;
     const int dy = frame ? status_loops[role].y : 0;
@@ -720,7 +797,7 @@ void setup() {
   prefs.begin("deskbuddy", false);
   pinMode(BACKLIGHT_PIN, OUTPUT); digitalWrite(BACKLIGHT_PIN, LOW);
   brightness = prefs.getUChar("brightness", 100);
-  robotSymbols = prefs.getBool("robotIcons", false);
+  robotPet = prefs.getBool("robotIcons", false);
   symbolView = prefs.getUChar("view", 0) == 1;
   if (brightness > 100) brightness = 100;
   loadSchedule();
@@ -778,9 +855,9 @@ void loop() {
         if (valid) {
           const bool next = pack == "robot";
           const uint8_t legend = command[split+1]-'0';
-          if (next != robotSymbols && !prefs.putBool("robotIcons", next)) valid = false;
-          if (valid && (robotSymbols != next || idleClock.overlayLegend != legend)) {
-            robotSymbols = next;
+          if (next != robotPet && !prefs.putBool("robotIcons", next)) valid = false;
+          if (valid && (robotPet != next || idleClock.overlayLegend != legend)) {
+            robotPet = next;
             idleClock.overlayLegend = legend;
             drawPet();
           }
@@ -864,6 +941,12 @@ void loop() {
       }
       if (paired && incoming.substring(tab + 1) == "CAPS") {
         client.println("OK V6"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS FLASH") {
+        client.println("OK FLASH"); client.stop(); incoming = ""; break;
+      }
+      if (paired && incoming.substring(tab + 1) == "CAPS ROBOT") {
+        client.println("OK ROBOT"); client.stop(); incoming = ""; break;
       }
       if (paired && incoming.substring(tab + 1) == "CAPS CODEX") {
         client.println("OK CODEX"); client.stop(); incoming = ""; break;
@@ -960,18 +1043,25 @@ void loop() {
       uint64_t run = 0;
       uint32_t leftMs = 0, totalMs = 0;
       bool timerPulses = false, validCountdown = !localProtocol;
+      uint8_t nextTimerEffect = 0;
       if (localProtocol && t13 > t12 && t14 > t13 && t15 > t14 && t16 > t15) {
         const String id = incoming.substring(t13 + 1, t14);
         const String motion = loadProtocol ? incoming.substring(t16 + 1, t17) : incoming.substring(t16 + 1);
         run = countdownIdentity(id);
-        timerPulses = motion == "1";
+        timerPulses = motion == "1" || motion == "3";
+        nextTimerEffect = motion.toInt();
         validCountdown = countdownMilliseconds(incoming.substring(t14 + 1, t15), leftMs) &&
                          countdownMilliseconds(incoming.substring(t15 + 1, t16), totalMs) &&
                          (nextPhase == "RD" ?
-                          run && totalMs && leftMs <= totalMs && (timerPulses || motion == "0") :
+                          run && totalMs && leftMs <= totalMs &&
+                            (timerPulses || motion == "0" || motion == "4" || motion == "5") :
                           id == "-" && leftMs == 0 && totalMs == 0 && motion == "0");
       }
-      bool pulses = mayPulse && (version == "V5" || pulseFlag == "1");
+      uint8_t nextBrief = pulseFlag == "3" ? 3 : pulseFlag == "4" ? 4 : 0;
+      bool customPulse = countProtocol && (pulseFlag == "2" || nextBrief) &&
+        (mayPulse || isAttentionState(next) || next == "REPLY TEST" ||
+         next == "CODEX READY" || next == "CLAUDE READY");
+      bool pulses = customPulse || (mayPulse && (version == "V5" || pulseFlag == "1"));
       // The existing motion bit requests a one-shot animation for this state.
       bool animateUsage = mayAnimate && pulseFlag == "1";
       bool withView = version == "V4" || pulses || countProtocol;
@@ -986,7 +1076,7 @@ void loop() {
       bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
                         nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
       bool validExtension = countProtocol ?
-        (t9 > t8 && t10 > t9 && (pulseFlag == "0" || (pulseFlag == "1" && (mayPulse || mayAnimate))) &&
+        (t9 > t8 && t10 > t9 && (pulseFlag == "0" || customPulse || (pulseFlag == "1" && (mayPulse || mayAnimate))) &&
          digitsOnly(countText) && countText.length() <= 3 && countText.toInt() <= 100 &&
          (badgeProtocol ? (t11 > t10 && digitsOnly(replyText) && replyText.length() <= 3 &&
                            replyText.toInt() <= countText.toInt() && validSleep) : t11 < 0)) :
@@ -1018,9 +1108,11 @@ void loop() {
         lastMessage = millis();
         bool changed = state != next;
         bool localWasVisible = showLocalCompletion();
-        if (changed || alertPulses != pulses)
+        if (changed || alertPulses != pulses || briefPulses != nextBrief)
           pulseStarted = localWasVisible && next == "TIMER DONE" ? countdown.finishedAt() : lastMessage;
+        briefPulses = nextBrief;
         if (localProtocol && nextPhase == "RD") {
+          timerEffect = nextTimerEffect;
           countdown.arm(run, leftMs, totalMs, timerPulses, lastMessage);
           countdown.advance(lastMessage);
         } else if (nextPhase != "RD") {
@@ -1085,8 +1177,10 @@ void loop() {
     client.stop();
   }
   if (state != "OFFLINE" && millis() - lastMessage > 20000) {
-    graphOffline = graphShown;
-    clockOffline = !graphOffline && showIdleClock(millis());
+    // The link can time out during the brief completion itself.
+    graphOffline = graphShown || (countdown.installed() && idleClock.graphMode(true));
+    clockOffline = !graphOffline && (showIdleClock(millis()) ||
+                   (countdown.installed() && idleClock.placement == IdleClock::Main));
     state = "OFFLINE";
     alertPulses = false;
     usageAnimation = false;
@@ -1100,15 +1194,20 @@ void loop() {
     }
   }
   const uint32_t now = millis();
-  if (countdown.advance(now)) {
+  static bool wasLocalAlert = false;
+  bool justFinished = countdown.advance(now);
+  bool localAlert = showLocalCompletion();
+  if (justFinished || wasLocalAlert != localAlert) {
     statusLoopStarted = now;
-    drawPet();
+    if (clockShown && !localAlert) idleClock.redraw();
+    else drawPet();
   } else if (countdown.installed() && !countdown.finished() && countdown.seconds(now) != drawnCountdownSecond) {
     if (clockShown) {
       idleClock.redraw();
       drawnCountdownSecond = countdown.seconds(now);
     } else drawFooter();
   }
+  wasLocalAlert = localAlert;
   if (usageAnimation && !showLocalCompletion() && usageFrame < USAGE_FRAME_COUNT - 1) {
     uint32_t elapsed = millis() - usageStarted;
     uint8_t nextFrame = usageFrame;
@@ -1117,7 +1216,7 @@ void loop() {
     if (nextFrame != usageFrame) {
       usageFrame = nextFrame;
       drawUsageFrame();
-      if (symbolView) drawReplyBadge(display);
+      if (symbolView || robotPet) drawReplyBadge(display);
       drawQueuedJobs(display);
       drawLoadBadges(display);
     }
@@ -1136,7 +1235,7 @@ void loop() {
         display.fillRect(0,224,240,16,TFT_BLACK);
         display.setTextColor(TFT_WHITE,TFT_BLACK);
         display.setTextDatum(middle_left);
-        if (!graphOffline) display.drawString(state,5,232,1);
+        if (!graphOffline) display.drawString(displayedState(),5,232,1);
         char right[28] = "";
         size_t used = 0;
         if (queuedJobs) {
@@ -1165,7 +1264,7 @@ void loop() {
       display.fillRect(0,224,240,16,TFT_BLACK);
       display.setTextColor(TFT_WHITE,TFT_BLACK);
       display.setTextDatum(middle_left);
-      if (!clockOffline) display.drawString(state,5,232,1);
+      if (!clockOffline) display.drawString(displayedState(),5,232,1);
       if (phase != "N" || countdown.installed()) {
         unsigned long left = countdown.installed() ? countdown.seconds(now) : seconds;
         char text[20];

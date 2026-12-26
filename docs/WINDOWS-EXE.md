@@ -18,7 +18,10 @@ Run `.\packaging\build_exe.ps1` from PowerShell in the
 project root. It builds `Desk Buddy.exe` beside the source files; add `-Force`
 to replace an existing build after closing it. Use `-Preview` to build
 `Desk Buddy Preview.exe` beside the main executable. Both use the same local
-settings in the project root, so close one before opening the other.
+settings in the project root. Launching either updated executable or the
+source app again in the same Windows session reopens the running window.
+Quit the existing app to switch builds. Close older builds before upgrading
+because they can still send conflicting status updates.
 Use `-Stage` to build a new executable without replacing the current copy.
 The script prints the staged executable path.
 Build intermediates stay under

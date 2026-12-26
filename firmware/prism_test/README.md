@@ -1,6 +1,6 @@
 # Prism hardware proof
 
-This experimental sketch displays bundled Diogenes artwork or enlarged status
+This experimental sketch displays Diogenes, Original robot or enlarged status
 motifs, joins a 2.4 GHz Wi-Fi network, and shows desktop status and timer snapshots.
 It supports bundled artwork and configurable motion. The phone hotspot and astronaut
 demo are outside this firmware's scope.
@@ -16,8 +16,11 @@ apart from farther away. Longer-term Wi-Fi reliability remains untested. This
 is a proof, not a finished firmware release.
 
 The companion's **Character / Symbol** selector changes the preview and the
-prism view together. Symbol mode uses five hand-drawn square tiles based on
-the pot's state motifs. The same 52×52 pixel sprites are scaled without
+prism view together. The existing `SYMBOLS` command selects both the character
+and the symbol pack. `CAPS ROBOT` returns `OK ROBOT` on boards that draw the
+original robot character. The firmware draws its shapes directly to conserve
+flash space. Symbol mode uses tiles based on the pot or the robot face.
+The same 52×52 pixel sprites are scaled without
 interpolation in the preview and on the prism. The 208×208 tiles leave room
 for the status and timer. The device retained a symbol selection across
 restart. The redrawn tiles still need a viewing-distance check.
@@ -33,11 +36,19 @@ attention artwork. **INPUT TEST** remains available for simulated activity.
 artwork. Older firmware with alert-count support still displays its pending
 count. The companion checks for the label before it sends it.
 
-**Pulse prism on priority alerts** adds a repeated double pulse for
+**Pulse by default for names and timers** adds a repeated double pulse for
 name alerts and a slower brightness cycle for timer completion.
 The option starts off. Pulses run while the alert is at the front of the
 queue. Acknowledging the alert reveals the next one. Pulses stay at or below
 the current manual or scheduled brightness, including 0%.
+
+The desktop also supports [per-room alert rules](../../docs/PROTOTYPE.md#routing-sources-and-alerts-by-room).
+Boards answering `OK FLASH` to `CAPS FLASH` accept pulse flag 2 for a repeating
+notice or 3 and 4 for two gentle dips over 2.4 seconds. Alternating 3 and 4
+restarts the effect for consecutive alerts with the same label. Heartbeats
+reuse the current flag. In the separate countdown field, 3 requests a brief
+pulsing completion, 4 a brief steady completion and 5 a silent completion
+without taking over the screen. Legacy 0 and 1 retain their original meanings.
 
 ## Build and upload
 
@@ -58,7 +69,7 @@ On this PC the project's isolated Arduino configuration is at
 The display configuration is adapted from the MIT-licensed
 [joebentham/desk-buddy](https://github.com/joebentham/desk-buddy).
 
-After the first USB install, enable wireless updates from **Overview → Prism → Prism firmware…** while the paired prism is still on USB. Use the compiled application
+After the first USB install, enable wireless updates from **Overview → Prisms → Prism firmware…** while the paired prism is still on USB. Use the compiled application
 `prism_test.ino.bin` for Wi-Fi updates. The updater uses its own secret enrolled
 over USB, authenticates each install with a fresh challenge, and verifies the
 image before selecting the inactive application slot for the next boot.
@@ -143,10 +154,16 @@ restart. Validation and pairing do not detect every possible address conflict.
 
 ## Paired desktop link
 
-After setting up Wi-Fi, run `python firmware/prism_test/pair_prism.py <device-ip>`
-with the USB cable connected. This saves a random pairing key on the prism and
-in the ignored local file `.local/prism.json`. Start the desktop app afterward;
-it reports connection status and sends state and timer snapshots, with a
+Install the firmware on each new board over USB before pairing. The setup
+window checks for the Desk Buddy firmware reply before sending Wi-Fi details.
+An uninterrupted stream from the factory demo now ends the attempt and
+releases the port. Close Arduino Serial Monitor before using the same port.
+
+In the desktop app, open **Overview → Prisms → Add prism…**, name the prism,
+and select its USB port. Use **Set up Wi‑Fi…** if needed, then pair from the
+same window. The connection is checked on the local network before the new
+prism joins the list. Existing pairings from `pair_prism.py` are reused.
+The desktop sends each prism its own state and timer snapshots, with a
 heartbeat every five seconds while the link is healthy. After a failed
 exchange, the companion waits five seconds before retrying. On reconnect it
 checks capabilities again and sends the latest state. Restart the companion
@@ -163,10 +180,13 @@ carry status and counts without question text, recognized names or audio.
 
 Simulated AI and name signals carry `TEST` labels. If heartbeats stop, the
 prism clears the desktop's alerts and switches to `OFFLINE` after 20 seconds.
-An armed countdown continues on the powered prism, with `TIMER RUNNING` while
-it counts and `TIMER DONE` at expiry. It keeps the completion until the desktop
-reconnects and takes over the alert. The countdown stays in memory. After a
-prism restart, the desktop sends it again on reconnect.
+An armed countdown continues on the powered prism. By default, `TIMER DONE`
+stays visible after expiry. A brief completion returns to the previous view
+after 2.4 seconds. A suppressed completion leaves that view in place.
+With the desktop disconnected, the last graph or clock shows the Offline
+indicator until the link returns. The board retains the completed run in
+memory for reconciliation even when the notice is hidden. After a prism
+restart, the desktop sends any active countdown again on reconnect.
 
 Firmware that replies `OK V9` to `CAPS TIMER` accepts V8 snapshots with four
 additional fields in V9. These carry the countdown run ID, remaining

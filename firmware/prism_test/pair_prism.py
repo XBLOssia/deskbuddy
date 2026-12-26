@@ -9,7 +9,9 @@ from pathlib import Path
 
 repo = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(repo / '.local' / 'hardware-tools'))
+sys.path.insert(0, str(repo))
 import serial
+from deskbuddy.prism_update import FirmwareUpdateError, usb_reply
 
 parser = argparse.ArgumentParser()
 parser.add_argument('host', type=ipaddress.ip_address)
@@ -20,14 +22,11 @@ with serial.Serial(args.port, 115200, timeout=1, write_timeout=2) as device:
     time.sleep(2)
     device.reset_input_buffer()
     device.write(('K ' + key + '\n').encode('ascii'))
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        response = device.readline().decode('utf-8', errors='replace').strip()
-        if response.startswith(('OK ', 'ERR ')):
-            break
-    else:
-        raise SystemExit('No response from the prism; check USB and the serial port.')
-    if response != 'OK paired':
+    try:
+        response = usb_reply(device, 8)
+    except FirmwareUpdateError as exc:
+        raise SystemExit(str(exc)) from exc
+    if response != b'OK paired':
         raise SystemExit('The prism did not accept pairing.')
 target = repo / '.local' / 'prism.json'
 temporary = target.with_suffix('.tmp')

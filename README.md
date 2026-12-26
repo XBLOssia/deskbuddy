@@ -27,6 +27,8 @@ python -m deskbuddy
 
 You can also double-click `Desk Buddy.pyw` when Python file associations are
 configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
+On Windows, launching again with the same settings directory reopens the
+running window, including when it is hidden in the tray.
 
 ## What works
 
@@ -70,11 +72,13 @@ configured, or run `run.ps1`. Tested on Windows with Python 3.13 and Tk 8.6.
 - Gentle animation is on by default. Turn it off for a steady display.
 - **Pet & Display → Quiet hours** keeps priority alerts steady on the prism at
   selected times, with an optional exception for name-alert pulses.
-- **Pet & Display → Clock placement & idle display** previews CPU and GPU history
+- **Pet & Display → Layouts, clock & carousel** previews CPU and GPU history
   graphs, including a split view and two layouts with the selected pet. Choose
-  a single default or a rotating carousel, and choose what appears after the idle delay.
+  a single default or order a carousel with separate timings for each view.
+  **Shared alert rules** controls which notices can interrupt it and how they pulse.
 - Local timer/settings persistence in `.local/state.json`.
 
+In **View → Diagnostics**, [choose a test destination](docs/PROTOTYPE.md#testing-one-prism).
 Try **10 sec test**, then **Approval**, then **Test name alert**. Acknowledging
 an alert reveals the next queued notice. Dismissing an input notice never grants
 permission or sends an answer to an AI client.
@@ -85,14 +89,18 @@ Pet-library synchronization is manual.
 
 ## Development status
 
-The experimental prism firmware displays Diogenes status artwork and a timer
+The experimental prism firmware displays Diogenes or Original robot and a timer
 over paired local Wi-Fi. Choose character or enlarged-symbol view in the
-companion, and use **Overview → Prism → Prism setup…** for device setup. The
-desktop can schedule brightness at fixed times or
-sunrise/sunset; the latter requires optional astronomy and time-zone data.
+companion, and use **Overview → Prisms → Add prism…** to name and pair a display
+over USB. Paired prisms mirror the same status over Wi-Fi by default. Select a
+prism and open **Sources & alerts…** to [route activity and alerts by room](docs/PROTOTYPE.md#routing-sources-and-alerts-by-room)
+or **Display settings…** for [room-specific brightness, layouts,
+motion and quiet hours](docs/PROTOTYPE.md#display-settings-by-room).
+The shared brightness schedule supports fixed times or sunrise and sunset.
+Solar scheduling requires optional astronomy and time-zone data.
 See [prism setup and limitations](firmware/prism_test/README.md).
 
-The **Overview → Prism → Prism firmware…** dialog installs updates over Wi-Fi after one-time
+The **Prisms → Prism firmware…** dialog installs updates over Wi-Fi after one-time
 USB setup. See [wireless firmware updates](docs/PROTOTYPE.md#wireless-prism-firmware-updates).
 
 ChatGPT conversations are a separate roadmap item.

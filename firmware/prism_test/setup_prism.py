@@ -20,12 +20,14 @@ except ModuleNotFoundError as exc:
     import serial
 from deskbuddy.network_config import validate_static, validate_trial_address
 from deskbuddy.prism import load_pairing
+from deskbuddy.prism_update import FirmwareUpdateError, check_setup_firmware, usb_error, usb_reply
 from deskbuddy.window_layout import ScrollPane, fit_window
 
-def open_prism_setup(parent=None, local_dir=None):
+def open_prism_setup(parent=None, local_dir=None, *, name="Prism", usb_port="COM3", expected_mac="",
+                     allow_network_trial=True, on_address_changed=None):
     local_dir = Path(local_dir) if local_dir is not None else data_root() / '.local'
     root = tk.Toplevel(parent) if parent is not None else tk.Tk()
-    root.title('Desk Buddy — Prism setup')
+    root.title(f'Desk Buddy — {name} setup')
     page = ScrollPane(root)
     frame = ttk.Frame(page.canvas, padding=20)
     page.set_content(frame)
@@ -33,7 +35,7 @@ def open_prism_setup(parent=None, local_dir=None):
     ttk.Label(frame, text='Use a 2.4 GHz network. Details are sent over USB.').pack(anchor='w', pady=(4, 12))
     form = ttk.Frame(frame)
     form.pack(fill='x')
-    port = tk.StringVar(value='COM3')
+    port = tk.StringVar(value=usb_port)
     ssid = tk.StringVar()
     password = tk.StringVar()
     for row, (title, var, secret) in enumerate((('USB port', port, False), ('Wi-Fi name', ssid, False), ('Wi-Fi password', password, True))):
@@ -44,12 +46,18 @@ def open_prism_setup(parent=None, local_dir=None):
     ttk.Label(frame, textvariable=status, wraplength=470).pack(anchor='w', pady=(12, 6))
     busy = False
 
+    def check_usb_identity(board):
+        if expected_mac:
+            board.write(b'M\n')
+            if usb_reply(board).upper() != b'OK ' + expected_mac.encode('ascii'):
+                raise FirmwareUpdateError(f'The USB prism does not match {name}. Check the selected port.')
+
     def perform(line, on_success=None, on_error=None):
         nonlocal busy
         if busy:
             return
         busy = True
-        port_name = port.get()
+        port_name = port.get().strip()
         def finished(answer):
             nonlocal busy
             busy = False
@@ -64,17 +72,15 @@ def open_prism_setup(parent=None, local_dir=None):
                 with serial.Serial(port_name, 115200, timeout=1, write_timeout=2) as board:
                     time.sleep(2)
                     board.reset_input_buffer()
+                    if line != 'M':
+                        check_usb_identity(board)
+                    if line.startswith('W\t'):
+                        check_setup_firmware(board)
                     board.write(line.encode('utf-8') + b'\n')
-                    deadline = time.monotonic() + 27
-                    answer = ''
-                    while time.monotonic() < deadline:
-                        answer = board.readline().decode('utf-8', errors='replace').strip()
-                        if answer.startswith(('OK ', 'ERR ')):
-                            break
-                    else:
-                        answer = 'No response. Check the USB cable and port.'
-            except (serial.SerialException, OSError) as exc:
-                answer = f'USB connection failed: {exc}'
+                    timeout = 27 if line.startswith('W\t') or line == 'B' else 4
+                    answer = usb_reply(board, timeout).decode('utf-8', errors='replace')
+            except (serial.SerialException, OSError, FirmwareUpdateError) as exc:
+                answer = usb_error(port_name, exc)
             root.after(0, lambda: finished(answer))
         status.set('Working…')
         threading.Thread(target=work, daemon=True).start()
@@ -170,17 +176,13 @@ def open_prism_setup(parent=None, local_dir=None):
                     with serial.Serial(port_name, 115200, timeout=1, write_timeout=2) as device:
                         time.sleep(2)
                         device.reset_input_buffer()
+                        check_usb_identity(device)
                         # Firmware order: address, gateway, mask, DNS.
                         command = 'D' if parts is None else 'A\t' + ','.join((parts[0], parts[2], parts[1], parts[3]))
                         device.write((command + '\n').encode('ascii'))
 
                         def reply(timeout):
-                            deadline = time.monotonic() + timeout
-                            while time.monotonic() < deadline:
-                                line = device.readline().decode('utf-8', errors='replace').strip()
-                                if line.startswith(('OK ', 'ERR ')):
-                                    return line
-                            raise TimeoutError('The prism did not respond.')
+                            return usb_reply(device, timeout).decode('utf-8', errors='replace')
 
                         response = reply(50)
                         if not response.startswith('OK '):
@@ -202,8 +204,9 @@ def open_prism_setup(parent=None, local_dir=None):
                     temp = pairing_path.with_suffix('.tmp')
                     temp.write_text(json.dumps(data), encoding='utf-8')
                     temp.replace(pairing_path)
-                    answer = f'Saved. Prism address: {new_ip}. Restart Desk Buddy to reconnect.'
-                except (serial.SerialException, OSError, TimeoutError, ValueError) as exc:
+                    answer = (f'Saved. Prism address: {new_ip}.' if on_address_changed else
+                              f'Saved. Prism address: {new_ip}. Restart Desk Buddy to reconnect.')
+                except (serial.SerialException, OSError, TimeoutError, ValueError, FirmwareUpdateError) as exc:
                     if committed:
                         answer = f'Saved on prism, but PC pairing could not be updated. Pair again using {new_ip}.'
                     elif commit_sent:
@@ -213,6 +216,8 @@ def open_prism_setup(parent=None, local_dir=None):
                 def finished():
                     nonlocal busy
                     busy = False
+                    if committed and on_address_changed and answer.startswith('Saved.'):
+                        on_address_changed()
                     if window.winfo_exists():
                         apply_button.config(state='normal')
                         result.set(answer)
@@ -279,7 +284,8 @@ def open_prism_setup(parent=None, local_dir=None):
 
     settings_row = ttk.Frame(frame)
     settings_row.pack(anchor='w', pady=(12, 0))
-    ttk.Button(settings_row, text='IP settings…', command=open_ip_settings).pack(side='left')
+    if allow_network_trial:
+        ttk.Button(settings_row, text='IP settings…', command=open_ip_settings).pack(side='left')
     ttk.Button(settings_row, text='Brightness…', command=open_brightness).pack(side='left', padx=(8, 0))
     frame.update_idletasks()
     fit_window(root, max(520, frame.winfo_reqwidth() + 24), max(450, frame.winfo_reqheight() + 12))

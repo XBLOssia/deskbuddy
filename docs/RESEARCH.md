@@ -102,7 +102,7 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 | Rotating display carousel | Choose at least two default views and a rotation interval. Keep rotating after idle or use the separate after-idle display. | On the paired prism, pet status, analog clock, CPU, and GPU + pet rotated in order. A question held the CPU view for two intervals, then CPU resumed. Keep default display continued past the one-minute idle delay. |
 | Integrated setup and Windows app | Bring prism configuration and the companion preview together, and provide a Windows executable with persistent user settings. | Check installation/launch, existing settings migration, USB and Wi-Fi setup, assets, dependencies, and behavior when launched without a console. |
 | Network setup and diagnostics | After the basic Wi-Fi link, offer DHCP or a user-specified static IP with subnet, gateway and DNS, and a way to view/copy the device's Wi-Fi MAC address. | Verify static settings, reconnect and fallback/recovery from invalid settings, duplicate-address handling and changing networks. Avoid publishing actual network identifiers. |
-| Optional attention patterns | The prism has opt-in double pulses for name alerts and slower breathing for timer completion. Quiet hours keep alerts steady on a daily schedule with a name-pulse exception. | Check the patterns at viewing distance and with overlapping alerts. The timer, label, and artwork remain visible during a pulse. |
+| Optional attention patterns | Shared and per-room notice rules offer default, repeating, two pulses, steady and off. Quiet hours include an optional name exception. | Two-board USB brightness samples confirmed two dips for a question, repeating approval pulses, steady and hidden alerts, four dips for two successive calendar events, and the quiet-hours exception. Visual comfort at viewing distance still needs human review. |
 | Stacked alert counts | The desktop, floating view, and current prism firmware show the total awaiting acknowledgement, including the current notice. The desktop shows a by-type breakdown when notices stack. | Keep repeated occurrences grouped under their notice. Verify priority changes, acknowledgement, and count accuracy after restart. Check that the prism count is readable at a distance alongside the current state. |
 | Reply priority and unread badge | Briefly foreground new replies below name calls and timer completion. Return to a blocking input notice or current activity after 15 seconds, with older unread replies in the green badge. | Verify overlaps, staggered expirations, individual acknowledgement, and prism readability. |
 | Time-aware brightness | After basic physical output works, add user-selected day and night brightness from 0–100%, with either fixed local times or sunrise/sunset and an IANA time zone such as America/Chicago. Sunrise/sunset also needs a user-selected location; a time zone alone does not locate the sun. | Verify daylight-saving changes, restart and reconnect, schedule transitions, missing time or location, polar day/night, and manual overrides. Confirm 0% turns the backlight fully off and that the user can still restore brightness. |
@@ -160,16 +160,64 @@ using read-only requests.
 
 ## Multiple prisms
 
-1. **Mirror to named devices on the home network.** Upgrade the existing
-   single pairing into a local list. Give each prism its own connection,
-   reconnect status, pairing, and firmware update credentials. Send the same
-   display state to each prism and reconcile timer completion once per run,
-   even if several prisms report it. Keep setup and firmware updates targeted
-   to the selected device. Verify with two prisms, including a power cycle
-   and a timer finishing while the PC is disconnected.
-2. **Room-specific display choices.** Add per-device brightness, quiet hours,
-   and default or idle layouts. Consider source and alert routing after
-   verifying mirrored operation.
+1. **Mirror to named devices on the home network.** The companion uses a local
+   device list and reuses the original pairing. Each prism has its own
+   connection, reconnect status, pairing, and firmware update credentials.
+   The devices share display state and the companion reconciles timer
+   completion once per run. Setup and firmware updates target the selected
+   device. Two physical prisms showed the same live Codex Working state.
+   A separate desktop test verified matching input, name and calendar alerts,
+   priority and dismissal with three pending notices, and a Finished reply
+   settling into the unread envelope. Both boards finished a shared countdown
+   with desktop sends paused beyond the heartbeat timeout. The companion
+   received both completions and created one timer notice. USB readback
+   confirmed both returned to Idle with the queue and countdown cleared.
+   In a physical power-cycle test the second prism continued receiving
+   input and calendar alerts while the first was unplugged. The first
+   reconnected 3.1 seconds after Windows detected its USB return and
+   displayed the current two pending alerts without a new desktop event.
+   Both then followed the same acknowledgments and returned to Idle.
+2. **Room-specific display choices.** The desktop stores overrides by paired
+   device. A room can follow shared settings or select its own view, default
+   layout, idle layout and delay, motion, fixed brightness, priority pulses
+   and quiet hours. The named preview shows sample layouts before saving.
+   Clock styling, the pet and the carousel sequence remain shared.
+   A two-board test confirmed different layouts and brightness during Working.
+   One board slept after a minute while the other stayed lit. A shared name
+   alert woke the sleeping board and pulsed only the other. Both returned to
+   their previous settings, including the second board's USB brightness override.
+   One earlier run missed the sleep deadline. Check the board's idle timer
+   and connection history if this recurs.
+3. **Targeted Diagnostics.** The session's destination can be all prisms,
+   one named prism or desktop only. A two-board test verified independent
+   Working, Input, name, connection and CPU signals and a ten-second countdown
+   with completion on just one board. An injected Codex activity event reached
+   the other board during the Input test. Both received a broadcast calendar
+   test and returned to Idle after clearing.
+4. **Source and alert routing.** New rooms mirror all sources and shared
+   alert rules. A two-prism Wi-Fi test with injected events and USB readback
+   verified separate Codex and Claude activity, Input needed and Claude ready,
+   a ComfyUI queue of three on one board and a CPU light on the other. One
+   room continued rotating while the other showed calendar and name alerts.
+   A brief calendar notice returned to Idle while still pending on the desktop.
+   Only the selected board armed and completed a ten-second test countdown.
+   Updated firmware on both boards also passed All, None, Name + calendar and
+   approvals-only interruption checks. With desktop sends paused, both timers
+   finished. The room permitting a brief interruption pulsed twice and the
+   other stayed steady. Tests before, during and after the link timeout
+   confirmed that the running label cleared and the previous clock or graph
+   returned, including the Offline indicator when disconnected.
+
+### Desktop organization for room-specific settings
+
+- Keep the timer and alert queue on Overview. Keep one connection per source
+  in Sources, even when several rooms use it.
+- Pet & Display controls shared defaults. Prisms shows whether the selected
+  device follows them. Each override can be reset independently.
+- The Diagnostics preview identifies the destination and uses the selected
+  room's layout. Switching destinations clears the previous test.
+- Keep firmware compatibility and reconnect details with the selected device.
+  Track available space in both update slots before adding more bundled art.
 
 ## Reuse and attribution
 

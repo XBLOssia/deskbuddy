@@ -5,16 +5,18 @@ import time
 import tkinter as tk
 from tkinter import ttk
 
-from .carousel import CarouselOptions, CarouselRotation
+from .carousel_editor import CarouselEditor
 from .idle_clock import ClockOptions, DATES, FONTS, HANDS, LEGENDS
 from .idle_graphs import DEFAULT_DISPLAYS, GRAPH_MODES, IDLE_DISPLAYS
 from .model import MAX_IDLE_SLEEP_MINUTES
 from .window_layout import ScrollPane, fit_window
 
 
-def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
+def open_idle_clock_window(parent, model, save, make_preview, draw_sample, edit_rules=None):
     window = tk.Toplevel(parent)
-    window.title("Prism idle display")
+    window.title("Layouts, clock & carousel")
+    footer = ttk.Frame(window, padding=(14, 8))
+    footer.pack(side="bottom", fill="x")
     page = ScrollPane(window)
     content = ttk.Frame(page.canvas, padding=16)
     page.set_content(content)
@@ -30,7 +32,13 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     preview_idle = tk.BooleanVar(window, default_mode == "idle")
     clear = tk.BooleanVar(window, model.idle_clock.transparent)
     activity = tk.StringVar(window, "Working")
-    modes = ttk.LabelFrame(content, text="Default display", padding=5)
+    tabs = ttk.Notebook(content)
+    tabs.grid(row=0, column=0, sticky="nw")
+    layout = ttk.Frame(tabs, padding=9)
+    clock = ttk.Frame(tabs, padding=9)
+    tabs.add(layout, text="Layout & idle")
+    tabs.add(clock, text="Clock")
+    modes = ttk.LabelFrame(layout, text="Default display", padding=5)
     modes.grid(row=0, column=0, sticky="ew")
     default_picker = ttk.Combobox(modes, textvariable=default_choice, values=tuple(defaults.values()),
                                   state="readonly", width=31)
@@ -38,13 +46,13 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     default_choice.trace_add("write", lambda *_: preview_idle.set(False))
     transparent = ttk.Checkbutton(modes, text="Transparent clock background", variable=clear)
     transparent.pack(anchor="w")
-    idle = ttk.LabelFrame(content, text="After idle delay", padding=5)
+    idle = ttk.LabelFrame(layout, text="After idle delay", padding=5)
     idle.grid(row=1, column=0, sticky="ew", pady=(6, 0))
     ttk.Combobox(idle, textvariable=idle_choice, values=tuple(IDLE_DISPLAYS.values()),
                  state="readonly", width=19).pack(fill="x")
     idle_choice.trace_add("write", lambda *_: preview_idle.set(True))
-    ttk.Label(content, text="Idle delay in minutes").grid(row=2, column=0, sticky="w", pady=(8, 0))
-    delay_entry = ttk.Entry(content, textvariable=delay, width=7)
+    ttk.Label(layout, text="Idle delay in minutes").grid(row=2, column=0, sticky="w", pady=(8, 0))
+    delay_entry = ttk.Entry(layout, textvariable=delay, width=7)
     delay_entry.grid(row=3, column=0, sticky="w")
 
     pickers = {}
@@ -53,13 +61,13 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     for i, (field, title) in enumerate((("face", "Clock type"), ("font", "Digital font"), ("hands", "Analog hands"),
                                        ("legend", "Dial markings"), ("date", "Date window"))):
         row = 4 + i*2
-        ttk.Label(content, text=title).grid(row=row, column=0, sticky="w", pady=(6, 0))
-        picker = ttk.Combobox(content, values=tuple(choices[field].values()), state="readonly", width=19)
+        ttk.Label(clock, text=title).grid(row=row, column=0, sticky="w", pady=(6, 0))
+        picker = ttk.Combobox(clock, values=tuple(choices[field].values()), state="readonly", width=19)
         picker.set(choices[field][getattr(model.idle_clock, field)])
         picker.grid(row=row+1, column=0, sticky="ew")
         pickers[field] = picker
 
-    seconds_toggle = ttk.Checkbutton(content, text="Show seconds", variable=seconds)
+    seconds_toggle = ttk.Checkbutton(clock, text="Show seconds", variable=seconds)
     seconds_toggle.grid(row=14, column=0, sticky="w", pady=(8, 0))
     preview_panel = ttk.Frame(content, padding=(18, 0, 0, 0))
     preview_panel.grid(row=0, column=1, rowspan=15, sticky="n")
@@ -73,28 +81,31 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     examples.pack(fill="x", pady=5)
     for name in ("Idle", "Working", "Input needed"):
         ttk.Radiobutton(examples, text=name, variable=activity, value=name).pack(anchor="w")
-    carousel_panel = ttk.LabelFrame(preview_panel, text="Carousel order", padding=5)
-    rotation = CarouselRotation()
 
-    def next_preview():
+    def preview_carousel():
         preview_idle.set(False)
-        rotation.advance()
+        activity.set("Working")
+        offline.set(False)
 
-    chosen = {}
-    for index, (view, title) in enumerate(DEFAULT_DISPLAYS.items()):
-        short = "Clock overlay" if view == "overlay" else title
-        chosen[view] = tk.BooleanVar(window, view in model.carousel.views)
-        ttk.Checkbutton(carousel_panel, text=short, variable=chosen[view]).grid(
-            row=index // 2, column=index % 2, sticky="w", padx=(0, 6))
-    dwell = tk.StringVar(window, str(model.carousel.seconds))
-    ttk.Label(carousel_panel, text="Seconds per view").grid(row=4, column=0, sticky="w", pady=(5, 0))
-    ttk.Entry(carousel_panel, textvariable=dwell, width=6).grid(row=4, column=1, sticky="w", pady=(5, 0))
-    ttk.Button(carousel_panel, text="Next preview", command=next_preview).grid(
-        row=5, column=0, columnspan=2, sticky="w", pady=(5, 0))
+    def activate_carousel():
+        default_choice.set(defaults["carousel"])
+        preview_carousel()
+
+    editor = CarouselEditor(tabs, model.carousel, activate_carousel, preview_carousel, edit_rules)
+    tabs.add(editor, text="Carousel")
+    tabs.bind("<<NotebookTabChanged>>", lambda _: preview_carousel() if tabs.select() == str(editor) else None)
+    default_picker.bind("<<ComboboxSelected>>",
+                        lambda _: tabs.select(editor) if default_choice.get() == "Carousel" else None)
+    ttk.Button(layout, text="Edit carousel…", command=lambda: tabs.select(editor)).grid(
+        row=4, column=0, sticky="w", pady=(10, 4))
+    ttk.Label(layout, wraplength=245, text="Use Carousel to order views and set their timing. "
+              "Choose Clock to style both the main and idle clocks.").grid(row=5, column=0, sticky="w")
+    playing = ttk.Label(preview_panel, wraplength=230)
+    playing.pack(anchor="w")
     detail = tk.StringVar(master=window)
-    ttk.Label(content, textvariable=detail, wraplength=420).grid(row=15, column=0, columnspan=2, sticky="w", pady=(6, 0))
-    buttons = ttk.Frame(content)
-    buttons.grid(row=16, column=0, columnspan=2, sticky="e", pady=(8, 0))
+    ttk.Label(footer, textvariable=detail, wraplength=420).pack(anchor="w")
+    buttons = ttk.Frame(footer)
+    buttons.pack(anchor="e")
 
     def options():
         selected = {field: next(key for key, value in choices[field].items() if value == picker.get())
@@ -108,13 +119,6 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
     def selected_default():
         return next(key for key, title in defaults.items() if title == default_choice.get())
 
-    def carousel_options():
-        if selected_default() != "carousel":
-            return replace(model.carousel, enabled=False)
-        value = dwell.get().strip()
-        seconds = int(value) if value.isascii() and value.isdigit() and len(value) <= 3 else 0
-        return CarouselOptions(True, tuple(view for view, checked in chosen.items() if checked.get()), seconds)
-
     def selected_idle():
         return next(key for key, title in IDLE_DISPLAYS.items() if title == idle_choice.get())
 
@@ -126,7 +130,7 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
             return
         default = selected_default()
         try:
-            carousel = carousel_options()
+            carousel = editor.options(default == "carousel")
         except ValueError as exc:
             detail.set(str(exc))
             return
@@ -151,18 +155,28 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
         default = selected_default()
         after_delay = preview_idle.get() and selected != "keep"
         delay_entry.state(("disabled" if selected == "keep" else "!disabled",))
-        if default == "carousel" and not carousel_panel.winfo_manager():
-            carousel_panel.pack(fill="x", pady=(4, 0))
-        elif default != "carousel":
-            carousel_panel.pack_forget()
-        if default == "carousel":
+        playing.configure(text="")
+        editing = tabs.select() == str(editor)
+        using = default == "carousel"
+        editor.use.configure(text="Carousel selected" if using else "Use carousel",
+                             state="disabled" if using else "normal")
+        if using or editing:
             try:
-                carousel = carousel_options()
+                carousel = editor.options(True)
             except ValueError:
-                views = tuple(view for view, checked in chosen.items() if checked.get())
-                carousel = CarouselOptions(True, views) if len(views) >= 2 else CarouselOptions(True)
+                carousel = model.carousel
+                playing.configure(text="Enter 5–300 seconds per view.")
+            rotation = editor.rotation
+            if carousel != rotation.options:
+                rotation.view(carousel, time.monotonic())
+                rotation.index = editor.index()
+            rotation.index = min(rotation.index, len(carousel.views) - 1)
             default = rotation.view(carousel, time.monotonic(),
                                     paused=after_delay or offline.get() or activity.get() == "Input needed")
+            if not playing.cget("text") and not after_delay:
+                suffix = "" if using else "\nPreview only. Choose Use carousel to make it the default."
+                playing.configure(text=f"{rotation.index+1} of {len(carousel.views)}   ·   "
+                                       f"{DEFAULT_DISPLAYS[default]}   ·   {carousel.intervals[rotation.index]}s{suffix}")
             clock_selected = any(view in ("main", "overlay") for view in carousel.views)
             overlay_selected = "overlay" in carousel.views
         else:
@@ -195,6 +209,6 @@ def open_idle_clock_window(parent, model, save, make_preview, draw_sample):
 
     window.bind("<Destroy>", cancel_preview)
     refresh()
-    content.update_idletasks()
-    fit_window(window, content.winfo_reqwidth() + 18, content.winfo_reqheight() + 8)
+    window.update_idletasks()
+    fit_window(window, content.winfo_reqwidth() + 18, content.winfo_reqheight() + footer.winfo_reqheight() + 18)
     return window

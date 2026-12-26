@@ -133,4 +133,8 @@ direction review. The public export has the exact validated file hash recorded
 in its artwork notes. Private pet IDs, Library records and production archives
 are not required to run the app and are excluded from the published Git files.
 
-The prism bundles Diogenes character art and symbol packs for Diogenes and the original robot. Selecting a built-in pet also selects its symbols on the prism. Imported pets use the Diogenes symbol pack and supply their own artwork for the clock companion.
+Both built-in pets have Character and Symbol views on the prism. Original robot
+uses the desktop character's vector design, drawn directly on the device.
+Older firmware may only switch the symbols. Check **Prisms** for an update
+notice. Imported pets use Diogenes for prism status art and supply their own
+artwork for the floating character, clock and graph companion.

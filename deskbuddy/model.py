@@ -11,6 +11,7 @@ import time
 from .idle_clock import ClockOptions
 from .idle_graphs import GRAPH_MODES
 from .carousel import CarouselOptions
+from .alert_rules import AlertRules
 from .quiet_hours import QuietHours
 
 
@@ -106,6 +107,7 @@ class Model:
         self.lm_studio_port = 0
         self.comfyui = None
         self.connection_issue = None
+        self.service_health = None
         self.usage_closed_working = False
         self.usage_recovering = False
         self.reduced_motion = False
@@ -117,6 +119,7 @@ class Model:
         self.idle_graph = ""
         self.default_graph = ""
         self.carousel = CarouselOptions()
+        self.alert_rules = AlertRules()
         self.keep_default_display = False
 
     def notify(self, key, kind, title, detail, simulated=False, *, session_id=None):
@@ -438,6 +441,7 @@ class Model:
                 "idle_clock": asdict(self.idle_clock), "idle_graph": self.idle_graph,
                 "default_graph": self.default_graph,
                 "carousel": asdict(self.carousel), "keep_default_display": self.keep_default_display,
+                "alert_rules": asdict(self.alert_rules),
                 "comfyui_port": self.comfyui_port, "lm_studio_port": self.lm_studio_port}
 
     @classmethod
@@ -508,6 +512,7 @@ class Model:
             raise ValueError("Invalid default graph setting")
         model.default_graph = default_graph
         model.carousel = CarouselOptions.restore(data.get("carousel", {}))
+        model.alert_rules = AlertRules.restore(data.get("alert_rules", {}))
         keep_default = data.get("keep_default_display", False)
         if type(keep_default) is not bool or (keep_default and (idle_sleep or graph)):
             raise ValueError("Invalid keep-default display setting")

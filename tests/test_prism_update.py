@@ -1,10 +1,11 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import hmac
+from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from deskbuddy import prism_update as update
 
@@ -37,6 +38,27 @@ class FakeSocket:
 
 
 class PrismUpdateTest(unittest.TestCase):
+    def test_continuous_unterminated_data_cannot_hold_usb_forever(self):
+        board = Mock()
+        board.read.return_value = b"."
+        with self.assertRaisesRegex(update.FirmwareUpdateError, "install Desk Buddy firmware"):
+            update.check_setup_firmware(board)
+        board.write.assert_called_once_with(b"OTACAPS?\n")
+        self.assertLessEqual(board.read.call_count, 257)
+
+    def test_usb_deadline_rejects_a_partial_success_without_line_break(self):
+        board = BytesIO(b"OK 1")
+        with patch.object(update.time, "monotonic", side_effect=[0, 1, 2, 3, 4, 5]):
+            with self.assertRaisesRegex(update.FirmwareUpdateError, "did not respond"):
+                update.usb_reply(board, 5)
+
+    def test_usb_checks_complete_lines_and_leaves_the_next_reply_available(self):
+        board = Mock()
+        board.read.side_effect = BytesIO(b"boot\r\nOK " + update.PRODUCT + b"\r\nERR not connected\n").read
+        update.check_setup_firmware(board)
+        self.assertEqual(update.usb_reply(board), b"ERR not connected")
+        self.assertIn("COM8", update.usb_error("COM8", OSError("PermissionError(13, 'Access is denied.')")))
+
     def test_only_complete_prism_application_images_are_accepted(self):
         data = bytearray(340)
         data[0], data[12], data[23] = 0xE9, 9, 1
