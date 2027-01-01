@@ -96,8 +96,8 @@ Listening to people in the room and detecting a name inside meeting/headphone au
 | Physical output | The prism keeps an armed countdown when heartbeats stop and otherwise shows an offline state. The desktop waits five seconds between failed attempts and sends the latest snapshot after reconnecting. | A live power-cycle check confirmed that the prism showed the latest desktop state on reconnect. Automated checks cover incomplete acknowledgments, retry pacing and state replay. Viewing-distance legibility and tap behavior still need checking. |
 | Distance-friendly appearance | Offer a selectable symbol-only view using the pot's recognizable status motifs and colors, alongside the character view, and connect the preview and physical-device choice. | Check each state at the user's usual viewing distances, retain legible text or shape cues, and verify selection, restart, and reconnect. |
 | Clock as the main prism view (local prototype) | Let the user choose the existing clock face as the normal display. Show it immediately, including during ordinary activity, without waiting for the idle delay. | Check startup and the Idle-to-Working transition. Verify that priority alerts can take the foreground and that the clock returns after dismissal. |
-| Clock overlay for Symbol view (local prototype) | Offer digital time over the current status symbol with a dark or transparent background. Preview the time and symbol together in Pet & Display. | Compare placements on the 240 × 240 prism at desk distance and across the room. Check that the motif, unread badge, and timer remain legible together. |
-| Idle load graphs | Two minutes of total CPU or overall GPU usage, both graphs in a split view, or either graph above the selected pet. Pet & Display previews the current history. | Sample data verified all five layouts on the paired prism after the idle delay, including the pet hop. Working and Input needed replaced the idle display. Live Windows CPU and GPU sampling was checked separately. |
+| Clock overlay for Symbol view (local prototype) | Offer digital time over the current status symbol with a dark or transparent background. Preview the time and symbol together in Prisms → Shared defaults. | Compare placements on the 240 × 240 prism at desk distance and across the room. Check that the motif, unread badge, and timer remain legible together. |
+| Idle load graphs | Two minutes of total CPU or overall GPU usage, both graphs in a split view, or either graph above the selected pet. Prisms → Shared defaults previews the current history. | Sample data verified all five layouts on the paired prism after the idle delay, including the pet hop. Working and Input needed replaced the idle display. Live Windows CPU and GPU sampling was checked separately. |
 | Default prism display | Choose the clock, status, symbol overlay, or any graph as the immediate display. The after-idle choice remains independent. | On the paired prism, all five default graphs appeared immediately. The graph stayed up during Working and a countdown, yielded to a question and timer completion, and returned afterward. A separate split graph took over after one minute. The main analog clock also appeared during Working. |
 | Rotating display carousel | Choose at least two default views and a rotation interval. Keep rotating after idle or use the separate after-idle display. | On the paired prism, pet status, analog clock, CPU, and GPU + pet rotated in order. A question held the CPU view for two intervals, then CPU resumed. Keep default display continued past the one-minute idle delay. |
 | Integrated setup and Windows app | Bring prism configuration and the companion preview together, and provide a Windows executable with persistent user settings. | Check installation/launch, existing settings migration, USB and Wi-Fi setup, assets, dependencies, and behavior when launched without a console. |
@@ -210,12 +210,14 @@ using read-only requests.
 
 ### Desktop organization for room-specific settings
 
-- Keep the timer and alert queue on Overview. Keep one connection per source
-  in Sources, even when several rooms use it.
-- Pet & Display controls shared defaults. Prisms shows whether the selected
-  device follows them. Each override can be reset independently.
-- The Diagnostics preview identifies the destination and uses the selected
-  room's layout. Switching destinations clears the previous test.
+- Home shows the timer, alerts and source health. Sources keeps one connection
+  per service even when several rooms use it.
+- Named tiles show each room's display and routed activity side by side.
+  Select a tile to edit the prism or choose Shared defaults under Prisms.
+- Test signals start on desktop only. Changing destinations clears the test.
+- Sources → Pets & outages controls activity pets and the duration of
+  disconnect notices. Health-only watchers can support a pet once they
+  provide a reliable activity signal. Keep physical link loss separate.
 - Keep firmware compatibility and reconnect details with the selected device.
   Track available space in both update slots before adding more bundled art.
 

@@ -15,6 +15,13 @@ def signal_arc(radius):
 def icon_strokes(icon, background):
     if icon == "network":
         paths = tuple(signal_arc(radius) for radius in (52, 36, 20)) + (((50, 77), (50, 78)),)
+    elif icon == "nodes":
+        paths = (((20, 23), (80, 23), (50, 78), (20, 23)),)
+        for x, y in ((20, 23), (80, 23), (50, 78)):
+            paths += (tuple((x + 7*cos(radians(a)), y + 7*sin(radians(a))) for a in range(0, 361, 20)),)
+    elif icon == "layers":
+        paths = (((12, 27), (50, 11), (88, 27), (50, 43), (12, 27)),
+                 ((12, 48), (50, 64), (88, 48)), ((12, 69), (50, 85), (88, 69)))
     else:
         paths = (((25, 24), (75, 24), (82, 31), (82, 62), (75, 69), (48, 69),
                   (28, 82), (28, 69), (25, 69), (18, 62), (18, 31), (25, 24)),

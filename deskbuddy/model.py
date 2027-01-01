@@ -13,6 +13,7 @@ from .idle_graphs import GRAPH_MODES
 from .carousel import CarouselOptions
 from .alert_rules import AlertRules
 from .quiet_hours import QuietHours
+from .services import OutageTracker, ServiceOptions
 
 
 PRIORITY = {"name": 0, "timer": 0, "calendar": 0, "input": 1, "reply": 2}
@@ -53,15 +54,40 @@ class Alert:
     session_id: str | None = None
 
     @property
+    def notice_type(self):
+        if self.kind != "input":
+            return self.kind
+        approval = self.key.endswith(":approval") if self.simulated else self.key == f"{self.session_id}:approval"
+        return "approval" if approval else "question"
+
+    @property
     def dismissible(self):
-        return self.kind != "input" or self.simulated
+        return self.notice_type != "approval" or self.simulated
+
+    def background_due(self, now, rules):
+        if self.kind == "reply":
+            return now - self.created >= REPLY_FOREGROUND_SECONDS
+        return self.notice_type == "question" and now - self.created >= rules.question_minutes * 60
 
 
 @dataclass
 class Attention:
     pending: list[Alert]
     foreground: Alert | None
-    parked_replies: list[Alert]
+    parked: list[Alert]
+
+    @property
+    def parked_replies(self):
+        return [alert for alert in self.parked if alert.kind == "reply"]
+
+    @classmethod
+    def select(cls, pending, parked, candidates, now):
+        # A fresh reply may briefly interrupt a blocking input request.
+        current = next((a for a in candidates if PRIORITY[a.kind] == 0), None)
+        if current is None and candidates:
+            current = next((a for a in reversed(candidates)
+                            if a.kind == "reply" and now - a.created < REPLY_FOREGROUND_SECONDS), candidates[0])
+        return cls(pending, current, parked)
 
 
 @dataclass
@@ -102,13 +128,18 @@ class Model:
         self.claude_turn = 0
         self.closed_codex_sessions: set[str] = set()
         self.seen_codex_turns: set[tuple[str, str]] = set()
+        self.dismissed_questions: set[str] = set()
         self.codex_usage = None
         self.comfyui_port = 0
         self.lm_studio_port = 0
         self.comfyui = None
         self.connection_issue = None
+        self.services = ServiceOptions()
+        self.outages = OutageTracker()
         self.service_health = None
+        self.service_badges = 0
         self.usage_closed_working = False
+        self.usage_exhausted_since = None
         self.usage_recovering = False
         self.reduced_motion = False
         self.prism_pulses = False
@@ -137,25 +168,23 @@ class Model:
     def attention(self, now=None):
         now = self.clock() if now is None else now
         pending = self.queue()
-        replies = [alert for alert in pending if alert.kind == "reply"]
-        cutoff = now - REPLY_FOREGROUND_SECONDS
-        parked = [alert for alert in replies if alert.created <= cutoff]
-        current = next((alert for alert in pending if PRIORITY[alert.kind] == 0), None)
-        if current is None:
-            # A fresh reply may briefly interrupt a blocking input request.
-            current = next((alert for alert in reversed(replies) if alert.created > cutoff), None)
-        if current is None:
-            current = next((alert for alert in pending if alert.kind == "input"), None)
-        return Attention(pending, current, parked)
+        parked, candidates = [], []
+        for alert in pending:
+            (parked if alert.background_due(now, self.alert_rules) else candidates).append(alert)
+        return Attention.select(pending, parked, candidates, now)
 
     def acknowledge(self, key):
         # Dismissing an input notice never grants approval or changes its session.
-        if any(alert.key == key and not alert.dismissible for alert in self.alerts):
+        alert = next((a for a in self.alerts if a.key == key), None)
+        if not alert or not alert.dismissible:
             return False
+        if alert.notice_type == "question" and not alert.simulated:
+            self.dismissed_questions.add(key)
         return self._remove_alert(key)
 
     def dismiss_all(self):
         count = len(self.alerts)
+        self.dismissed_questions.update(a.key for a in self.alerts if a.notice_type == "question" and not a.simulated)
         self.alerts = [alert for alert in self.alerts if not alert.dismissible]
         return count != len(self.alerts)
 
@@ -215,13 +244,15 @@ class Model:
             approval = event.startswith("Approval")
             request_key = f"{key}:approval" if approval else f"{key}:question:{turn}"
             if event.endswith("Resolved"):
+                self.dismissed_questions.discard(request_key)
                 return self._remove_alert(request_key)
-            if any(alert.key == request_key for alert in self.alerts):
+            if request_key in self.dismissed_questions or any(alert.key == request_key for alert in self.alerts):
                 return False
             detail = "Approve or deny the pending request in Codex." if approval else "Answer the pending question in Codex."
             self.notify(request_key, "input", "Input needed", detail, session_id=key)
             return True
         if event in ("QuestionsCleared", "SessionEnd"):
+            self.dismissed_questions = {k for k in self.dismissed_questions if not k.startswith(f"{key}:question:")}
             count = len(self.alerts)
             self.alerts = [alert for alert in self.alerts if alert.kind != "input" or alert.session_id != key]
             changed = count != len(self.alerts)
@@ -262,6 +293,7 @@ class Model:
         self.alerts = [alert for alert in self.alerts if not alert.key.startswith("codex:")]
         self.closed_codex_sessions.clear()
         self.seen_codex_turns.clear()
+        self.dismissed_questions.clear()
 
     def claude_event(self, event, session_id):
         key = f"claude:{session_id}"
@@ -317,6 +349,11 @@ class Model:
             sum(a.kind == "reply" for a in self.alerts),
         )
 
+    def waiting_test_approval(self):
+        # Only simulated approvals have a separate waiting pose after dismissal.
+        # A question's foreground eligibility comes solely from its notice.
+        return any(s.simulated and s.status == "approval" for s in self.sessions.values())
+
     @property
     def comfyui_work(self):
         return bool(self.comfyui and (self.comfyui.running or self.comfyui.queued))
@@ -326,8 +363,8 @@ class Model:
         if current:
             return {"name": "name", "input": "attention", "calendar": "attention",
                     "timer": "done", "reply": "done"}[current.kind]
-        working, waiting, _ = self.counts()
-        if waiting:
+        working = self.counts()[0]
+        if self.waiting_test_approval():
             return "attention"
         if self.connection_issue:
             return "connection"
@@ -343,8 +380,8 @@ class Model:
         current = (attention or self.attention()).foreground
         if current:
             return current.title
-        working, waiting, _ = self.counts()
-        if waiting:
+        working = self.counts()[0]
+        if self.waiting_test_approval():
             return "Demo session still needs input"
         if self.connection_issue:
             return self.connection_issue.label
@@ -441,7 +478,7 @@ class Model:
                 "idle_clock": asdict(self.idle_clock), "idle_graph": self.idle_graph,
                 "default_graph": self.default_graph,
                 "carousel": asdict(self.carousel), "keep_default_display": self.keep_default_display,
-                "alert_rules": asdict(self.alert_rules),
+                "alert_rules": asdict(self.alert_rules), "services": asdict(self.services),
                 "comfyui_port": self.comfyui_port, "lm_studio_port": self.lm_studio_port}
 
     @classmethod
@@ -512,6 +549,7 @@ class Model:
             raise ValueError("Invalid default graph setting")
         model.default_graph = default_graph
         model.carousel = CarouselOptions.restore(data.get("carousel", {}))
+        model.services = ServiceOptions.restore(data.get("services", {}))
         model.alert_rules = AlertRules.restore(data.get("alert_rules", {}))
         keep_default = data.get("keep_default_display", False)
         if type(keep_default) is not bool or (keep_default and (idle_sleep or graph)):

@@ -70,15 +70,13 @@ class PetLibraryTests(unittest.TestCase):
         key = app.selected_pet
         self.assertIn(key, app.library.entries())
         self.assertIs(app.compact_buddy.pet, app.pet)
-        self.assertIs(app.buddy.pet, app.prism_pet)
-        self.assertIs(app.display_buddy.pet, app.prism_pet)
+        self.assertIs(app.prism_previews[None].pet, app.prism_pet)
         with patch("deskbuddy.app.messagebox.askyesno", return_value=True):
             app.delete_pet()
         self.assertNotIn(key, app.library.entries())
         self.assertEqual(app.selected_pet, "diogenes")
         self.assertIs(app.compact_buddy.pet, app.pet)
-        self.assertIs(app.buddy.pet, app.prism_pet)
-        self.assertIs(app.display_buddy.pet, app.prism_pet)
+        self.assertIs(app.prism_previews[None].pet, app.prism_pet)
         self.assertTrue(self.source.exists())
         app.close()
         self.root = tk.Tk()

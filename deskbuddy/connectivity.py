@@ -10,8 +10,9 @@ from uuid import UUID
 NETWORK_OFFLINE = "NO INTERNET"
 CODEX_OFFLINE = "CODEX OFFLINE"
 COMFYUI_OFFLINE = "COMFYUI OFFLINE"
+STUDIO_OFFLINE = "LM STUDIO OFFLINE"
 SERVICE_OFFLINE = "SERVICE OFFLINE"
-CONNECTION_STATES = frozenset((NETWORK_OFFLINE, CODEX_OFFLINE, COMFYUI_OFFLINE, SERVICE_OFFLINE))
+CONNECTION_STATES = frozenset((NETWORK_OFFLINE, CODEX_OFFLINE, COMFYUI_OFFLINE, STUDIO_OFFLINE, SERVICE_OFFLINE))
 
 
 @dataclass(frozen=True)
@@ -20,7 +21,7 @@ class ConnectionIssue:
 
     @property
     def icon(self):
-        return "service" if self.service else "network"
+        return {None: "network", "ComfyUI": "nodes", "LM Studio": "layers"}.get(self.service, "service")
 
     @property
     def label(self):
@@ -30,7 +31,7 @@ class ConnectionIssue:
     def prism_label(self):
         if self.service is None:
             return NETWORK_OFFLINE
-        return {"Codex": CODEX_OFFLINE, "ComfyUI": COMFYUI_OFFLINE}.get(self.service, SERVICE_OFFLINE)
+        return {"Codex": CODEX_OFFLINE, "ComfyUI": COMFYUI_OFFLINE, "LM Studio": STUDIO_OFFLINE}.get(self.service, SERVICE_OFFLINE)
 
 
 def connection_issue(internet, services):

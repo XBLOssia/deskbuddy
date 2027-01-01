@@ -53,6 +53,7 @@ class UsageTransition:
 
     def __init__(self):
         self.closed_working = None
+        self.exhausted_since = None
         self.recovery_until = 0.0
 
     def observe(self, reading, working, now):
@@ -61,9 +62,11 @@ class UsageTransition:
         if reading.level == "exhausted":
             if self.closed_working is None:
                 self.closed_working = working
+                self.exhausted_since = now
             self.recovery_until = 0.0
         elif reading.available and self.closed_working is not None:
             self.closed_working = None
+            self.exhausted_since = None
             self.recovery_until = now + RECOVERY_SECONDS
         return reading.available and now < self.recovery_until
 

@@ -33,7 +33,8 @@ running window, including when it is hidden in the tray.
 ## What works
 
 - Countdown and count-up timers, a visible time bar, pause/resume and restart recovery.
-- Name calls and timer completion stay on top. After a Finished reply's 15-second foreground window, a small green envelope marks unread replies.
+- Name calls and timer completion stay on top. The green envelope holds Finished replies after 15 seconds and unanswered questions after 10 minutes. Dismissing a question in Desk Buddy leaves it open in Codex.
+- Under **Prisms → Shared defaults → Shared alert rules**, adjust question timing and how long out of usage interrupts the display. By default clocks and graphs resume after 15 seconds while the pet still shows the usage limit.
 - Both companion views and the current prism firmware show the pending alert total, including the current notice. The desktop breaks stacked notices down by type. Repeated occurrences grouped under one notice count once.
 - Optional prism brightness pulses distinguish a name alert from timer completion.
 - **Sources → Name alerts → Configure…** selects a microphone and tunes offline name detection.
@@ -59,26 +60,34 @@ running window, including when it is hidden in the tray.
 - Experimental Codex approval alerts can show **Input needed** on the desktop
   and prism for chats on a shared local App Server. See [setup and limits](docs/PROTOTYPE.md#experimental-approvals-from-a-shared-app-server).
 - A movable, always-on-top floating view; open it with **Ctrl+M**.
-- **View → Hide main window to tray** keeps Desk Buddy running in the Windows
+- **Settings → Hide main window to tray** keeps Desk Buddy running in the Windows
   notification area. See [tray setup](docs/PROTOTYPE.md#windows-tray).
-- **View → Start at Windows sign-in** is opt-in and launches Desk Buddy in
+- **Settings → Start at Windows sign-in** is opt-in and launches Desk Buddy in
   the tray after you sign in.
 - Keyboard controls: **F1** name test, **F2** working, **F3** approval, **F4** ready reply, **F5** dismiss the current notice from either companion window.
 - Press **F6** to review and acknowledge individual alerts or resolve a waiting
-  test request. Click the green badge to jump to a finished reply.
-- **F11** maximizes or restores the main and floating windows. Use **View** (**Alt+V**) to jump to a section, **Page Up/Down** to scroll, and **Tab / Shift+Tab** to bring each control into view.
+  test request. Click the green badge to jump to a parked notice.
+- **F11** maximizes or restores the main and floating windows. Use **Ctrl+1/2/3** for Home, Prisms and Sources, **Page Up/Down** to scroll, and **Tab / Shift+Tab** to bring each control into view.
 - Diogenes V2, with an animated white/cobalt default and four static status pot designs.
 - A local pet changer: select the included pets, import sprite sheets or appearance manifests, and delete imported copies.
 - Gentle animation is on by default. Turn it off for a steady display.
-- **Pet & Display → Quiet hours** keeps priority alerts steady on the prism at
+- **Prisms → Shared defaults → Quiet hours** keeps priority alerts steady on the prism at
   selected times, with an optional exception for name-alert pulses.
-- **Pet & Display → Layouts, clock & carousel** previews CPU and GPU history
+- **Prisms → Shared defaults → Layouts, clock & carousel** previews CPU and GPU history
   graphs, including a split view and two layouts with the selected pet. Choose
   a single default or order a carousel with separate timings for each view.
   **Shared alert rules** controls which notices can interrupt it and how they pulse.
 - Local timer/settings persistence in `.local/state.json`.
 
-In **View → Diagnostics**, [choose a test destination](docs/PROTOTYPE.md#testing-one-prism).
+**Sources → Pets & outages…** assigns pets by activity and controls
+[disconnect notifications](docs/PROTOTYPE.md#service-pets-and-outages).
+ComfyUI defaults to Silent. Its watcher can stay enabled while the server is closed.
+
+**Home** shows each named prism with its own layout, connection and routed
+activity. Click a preview to edit that room. **Prisms → Shared defaults** sets
+the starting point for every room. **Sources** manages the integrations.
+
+Tests start on **Desktop only**. In **My prisms → Test signals…**, [choose a test destination](docs/PROTOTYPE.md#testing-one-prism).
 Try **10 sec test**, then **Approval**, then **Test name alert**. Acknowledging
 an alert reveals the next queued notice. Dismissing an input notice never grants
 permission or sends an answer to an AI client.
@@ -91,7 +100,7 @@ Pet-library synchronization is manual.
 
 The experimental prism firmware displays Diogenes or Original robot and a timer
 over paired local Wi-Fi. Choose character or enlarged-symbol view in the
-companion, and use **Overview → Prisms → Add prism…** to name and pair a display
+companion, and use **Prisms → Add prism…** to name and pair a display
 over USB. Paired prisms mirror the same status over Wi-Fi by default. Select a
 prism and open **Sources & alerts…** to [route activity and alerts by room](docs/PROTOTYPE.md#routing-sources-and-alerts-by-room)
 or **Display settings…** for [room-specific brightness, layouts,

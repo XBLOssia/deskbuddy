@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter
+from copy import deepcopy
 import ctypes
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -19,10 +20,10 @@ from zoneinfo import ZoneInfo
 
 from .brightness_schedule import LOCATION_PRESETS, schedule_location, time_zone_choices
 from .calendar_window import open_calendar_window
-from .carousel import CarouselOptions, CarouselRotation
+from .carousel import CarouselOptions
 from .model import Model, SESSION_LABELS, load_state, save_state
 from .idle_clock import ClockArtwork, image_tools, pet_tiles
-from .idle_graphs import EMPTY_HISTORY, GRAPH_MODES, PET_MODES, graph_png, graph_preview
+from .idle_graphs import DEFAULT_DISPLAYS, EMPTY_HISTORY, GRAPH_MODES, PET_MODES, graph_png, graph_preview
 from .idle_clock_window import open_idle_clock_window
 from .instance import desktop_instance
 from .codex_activity import ActivityReceiver, ActivityScope, parse_thread_reference
@@ -34,9 +35,10 @@ from .comfyui import DEFAULT_PORT as COMFYUI_DEFAULT_PORT, ComfyUIMonitor
 from .lm_studio import DEFAULT_PORT as LM_STUDIO_DEFAULT_PORT, LMStudioMonitor
 from .connection_icons import draw_connection_icon
 from .connectivity import NetworkMonitor
-from .diagnostics import Feed, IdleDelay, activity
-from .alert_rules import Routing
-from .routing import RoomRouter
+from .diagnostics import Feed, activity
+from .alert_rules import Routing, SOURCES
+from .services import BADGES, PETS, PET_SOURCES, MODES, SERVICES, ServiceOptions
+from .routing import RoomPlayback
 from .routing_window import open_routing_window
 from .google_calendar import GoogleCalendarSync
 from .name_listener import DEFAULT_MICROPHONE, NAME_MODEL, NameAlertSettings, NameListener, input_devices
@@ -196,7 +198,7 @@ class Buddy(tk.Canvas):
     def unit(self, value):
         return px(value * self.size / 240)
 
-    def draw_prism(self, snapshot, mood, animate, artwork, mode, clock, queued, load, *, offline=False):
+    def draw_prism(self, snapshot, mood, animate, artwork, mode, clock, queued, load, *, offline=False, badges=0):
         if mode in ("status", "overlay"):
             self.draw(mood, animate, **artwork)
         else:
@@ -209,7 +211,7 @@ class Buddy(tk.Canvas):
             now = datetime.now()
             if mode == "overlay":
                 tile = clock.overlay_tile(now)
-                x, y = (0, 0) if clock.analog else (15, 33 if queued else 18)
+                x, y = (0, 0) if clock.analog else (15, 33 if queued or badges else 18)
             else:
                 tile = clock.preview(now, motion=animate, offline=offline)
                 x = y = 0
@@ -243,6 +245,18 @@ class Buddy(tk.Canvas):
         self.create_rectangle(self.unit(4), self.unit(4), self.unit(59), self.unit(30), fill="black", outline=color)
         self.create_text(self.unit(31), self.unit(17), text=f"Q {count_label}",
                          font=(FONT, max(7, round(10 * self.size / 240)), "bold"), fill=color)
+
+    def draw_service_badge(self, mask, queued=0):
+        if not mask:
+            return
+        text = next(label for bit, label in BADGES.values() if mask & bit)
+        if mask & (mask-1):
+            text += "+"
+        x = 63 if queued else 4
+        self.create_rectangle(self.unit(x), self.unit(4), self.unit(x+43), self.unit(28),
+                              fill="#492e1d", outline="", tags="service_badge")
+        self.create_text(self.unit(x+21), self.unit(16), text=text, fill=AMBER,
+                         font=(FONT, -max(7, self.unit(15)), "bold"), tags="service_badge")
 
     def draw_load_badges(self, flags):
         cpu = "CPU" if flags & CPU_BUSY else "CPU 1" if flags & CORE_BUSY else ""
@@ -395,6 +409,15 @@ class Buddy(tk.Canvas):
                          font=(FONT, max(8, round(13 * self.size / 240)), "bold"))
 
 
+@dataclass
+class PreviewTile:
+    frame: tk.Frame
+    heading: tk.Button
+    connection: tk.Label
+    layout: tk.Label
+    detail: tk.Label
+
+
 class App:
     def __init__(self, root, state_path, pet_sheet=None, pet_config=None, *, activation=None):
         global UI_SCALE
@@ -442,10 +465,10 @@ class App:
         self.idle_display_window = None
         self.quiet_hours_window = None
         self.clock_error = ""
-        self.room_rotations = {}
-        self.room_routers = {}
-        self.idle_delays = {}
-        self.diagnostic_target = None
+        self.playback = {}
+        self.diagnostic_target = "desktop"
+        self.sample_rooms = {}
+        self.slide_preview = False
         self.diagnostic_timer = None
         self.calendar_sync = (GoogleCalendarSync(self.state_path.parent / "google-calendar.json")
                               if sys.platform == "win32" else None)
@@ -566,23 +589,30 @@ class App:
     def build(self):
         header = tk.Frame(self.root, bg=BG, padx=12, pady=5)
         header.pack(fill="x")
-        navigation = tk.Frame(header, bg=BG)
-        navigation.pack(fill="x")
-        self.overview_nav = button(navigation, "Overview", lambda: self.show_section("overview"), padx=6, pady=4)
-        self.alert_nav = button(navigation, "Alerts", self.open_alert_queue, padx=6, pady=4)
-        self.display_nav = button(navigation, "Pet & Display", lambda: self.show_section("display"), padx=6, pady=4)
-        self.sources_nav = button(navigation, "Sources", lambda: self.show_section("sources"), padx=6, pady=4)
-        self.prisms_nav = button(navigation, "Prisms", self.show_prism, padx=6, pady=4)
-        for item in (self.overview_nav, self.alert_nav, self.display_nav, self.sources_nav, self.prisms_nav):
+        self.overview_nav = button(header, "Home", lambda: self.show_section("overview"), padx=7, pady=4)
+        self.prisms_nav = button(header, "Prisms", self.show_prism, padx=7, pady=4)
+        self.sources_nav = button(header, "Sources", lambda: self.show_section("sources"), padx=7, pady=4)
+        for item in (self.overview_nav, self.prisms_nav, self.sources_nav):
             item.pack(side="left", padx=(0, 4))
-        floating = button(navigation, "Floating view", self.open_compact, padx=6, pady=4)
-        floating.pack(side="right")
-
-        self.page = ScrollPane(self.root, background=BG, min_content_width=px(365))
-        shell = tk.Frame(self.page.canvas, bg=BG, padx=12, pady=5)
+        self.settings_button = button(header, "Settings ▾", self.open_settings, padx=6, pady=4)
+        self.settings_button.pack(side="right")
+        self.alert_caption = "Alerts"
+        self.alert_nav = button(header, "Alerts", self.open_alert_queue, padx=6, pady=4)
+        self.alert_nav.pack(side="right", padx=4)
+        self.build_menu()
+        for number, nav in enumerate((self.overview_nav, self.prisms_nav, self.sources_nav), 1):
+            self.root.bind(f"<Control-Key-{number}>", lambda event, item=nav: item.invoke())
+        self.root.bind("<Alt-v>", lambda event: self.open_settings())
+        self.page = ScrollPane(self.root, background=BG, min_content_width=px(350))
+        shell = self.shell = tk.Frame(self.page.canvas, bg=BG, padx=8, pady=4)
         self.page.set_content(shell)
-        shell.columnconfigure(0, weight=1)
-        self.sections = {name: tk.Frame(shell, bg=BG) for name in ("overview", "display", "sources", "prism", "diagnostics")}
+        self.wide = False
+        self.build_previews(shell)
+        self.panel = tk.Frame(shell, bg=BG)
+        self.panel.columnconfigure(0, weight=1)
+        self.panel.grid(row=1, column=0, sticky="new")
+        self.sections = {name: tk.Frame(self.panel, bg=BG) for name in
+                         ("overview", "display", "sources", "prism", "diagnostics")}
         for section in self.sections.values():
             section.grid(row=0, column=0, sticky="ew")
         self.build_overview(self.sections["overview"])
@@ -590,28 +620,10 @@ class App:
         self.build_sources(self.sections["sources"])
         self.build_prism(self.sections["prism"])
         self.build_diagnostics(self.sections["diagnostics"])
-        self.prism_previews = {"overview": self.buddy, "display": self.display_buddy,
-                               "diagnostics": self.diagnostic_buddy}
         self.footer = label(shell, self.message, 9, MUTED, anchor="w", justify="left", wraplength=700)
-        self.footer.grid(row=1, column=0, sticky="ew")
+        self.footer.grid(row=2, column=0, columnspan=2, sticky="ew")
         self.show_section("overview")
         self.page.canvas.bind("<Configure>", self.reflow_overview, add="+")
-        self.root.bind("<Configure>", lambda event: self.resize_navigation(event, floating), add="+")
-        self.build_menu()
-
-    def resize_navigation(self, event, floating):
-        if event.widget != self.root:
-            return
-        width = px(24) + sum(nav.winfo_reqwidth() + px(4) for nav in
-                             (self.overview_nav, self.alert_nav, self.display_nav, self.sources_nav, self.prisms_nav))
-        if event.width < width:
-            self.prisms_nav.pack_forget()
-        elif not self.prisms_nav.winfo_manager():
-            self.prisms_nav.pack(side="left", padx=(0, px(4)))
-        if event.width < width + floating.winfo_reqwidth():
-            floating.pack_forget()
-        elif not floating.winfo_manager():
-            floating.pack(side="right")
 
     def show_section(self, name):
         self.active_section = name
@@ -623,32 +635,100 @@ class App:
                 section.grid()
             else:
                 section.grid_remove()
-        for key, nav in (("overview", self.overview_nav), ("display", self.display_nav),
-                         ("sources", self.sources_nav), ("prism", self.prisms_nav)):
-            nav.config(bg=MINT if key == name else EDGE, fg=BG if key == name else TEXT)
+        parent = {"display": "prism"}.get(name, name)
+        for key, nav in (("overview", self.overview_nav), ("sources", self.sources_nav),
+                         ("prism", self.prisms_nav), ("diagnostics", self.tests_nav)):
+            nav.config(bg=MINT if key == parent else EDGE, fg=BG if key == parent else TEXT)
         self.page.canvas.yview_moveto(0)
         self.page.canvas.xview_moveto(0)
+        if not self.wide and name != "overview":
+            self.page.jump_to(self.panel)
+
+    def build_previews(self, shell):
+        rail = self.pet_card = self.card(shell, row=0, column=0, sticky="new")
+        rail.config(padx=8, pady=6)
+        bar = tk.Frame(rail, bg=CARD)
+        bar.pack(fill="x")
+        label(bar, "My prisms", 12, bold=True).pack(side="left")
+        self.prism_connection = button(bar, "", self.show_prism, padx=5, pady=2)
+        self.prism_connection.pack(side="right")
+        self.tiles = tk.Frame(rail, bg=CARD)
+        self.tiles.pack(fill="x", pady=5)
+        self.prism_previews = {}
+        self.tile_widgets = {}
+        self.refresh_tiles()
+        toolbar = tk.Frame(rail, bg=CARD)
+        toolbar.pack(fill="x")
+        self.tests_nav = button(toolbar, "Test signals…", self.open_tests, padx=5, pady=3)
+        self.tests_nav.pack(side="left")
+        self.next_slide = button(toolbar, "Next slide ›", self.preview_next, padx=5, pady=3)
+        self.next_slide.pack(side="left", padx=3)
+        self.clear_tests = button(toolbar, "Clear tests", self.clear_simulations, padx=5, pady=3)
+        self.clear_tests.pack(side="right")
+        self.diagnostic_title = label(rail, "", 9, MUTED, anchor="w", justify="left")
+        self.diagnostic_title.pack(fill="x", before=self.tiles)
+
+    def refresh_tiles(self):
+        # Keep the canvas (including animation phase) across a rename or settings edit.
+        names = {key: d.name for key, d in self.prism_devices.items()} or {None: "Shared preview"}
+        for states in (self.playback, self.sample_rooms):
+            for key in states.keys() - names.keys():
+                del states[key]
+        for key in self.tile_widgets.keys() - names.keys():
+            self.tile_widgets.pop(key).frame.destroy()
+            del self.prism_previews[key]
+        for col in (0, 1):
+            self.tiles.columnconfigure(col, weight=int(col < len(names)), uniform="tiles")
+        for index, (key, name) in enumerate(names.items()):
+            if key not in self.tile_widgets:
+                tile = tk.Frame(self.tiles, bg=BG, padx=3, pady=3, highlightthickness=1, highlightbackground=EDGE)
+                heading = button(tile, "", lambda k=key: self.select_tile(k), padx=2, pady=2)
+                heading.pack(fill="x")
+                connection = label(tile, size=9, color=MUTED)
+                connection.pack(fill="x")
+                canvas = self.prism_previews[key] = self.make_prism_preview(tile)
+                canvas.pack()
+                canvas.config(cursor="hand2")
+                canvas.bind("<Button-1>", lambda e, k=key: self.select_tile(k, e))
+                layout = label(tile, size=10, bold=True)
+                layout.pack(fill="x")
+                detail = label(tile, size=9, color=MUTED)
+                detail.pack(fill="x")
+                self.tile_widgets[key] = PreviewTile(tile, heading, connection, layout, detail)
+                if hasattr(self, "panel"):
+                    scale_layout(tile)
+            widgets = self.tile_widgets[key]
+            widgets.heading.config(text=name + "  ›")
+            widgets.frame.grid(row=index//2, column=index%2, sticky="nsew", padx=px(2), pady=px(2))
+        if hasattr(self, "panel"):
+            self.reflow_overview()
+
+    def select_tile(self, key, event=None):
+        if event is not None and self.open_reply_badge(event):
+            return
+        if key is not None:
+            self.prism_list.selection_set(key)
+            self.prism_list.focus(key)
+            self.prism_list.see(key)
+        self.show_prism()
+
+    def open_tests(self):
+        self.show_section("diagnostics")
+        self.diagnostic_picker.focus_set()
 
     def build_overview(self, overview):
-        self.overview_layout = None
-        overview.columnconfigure(0, weight=3, uniform="overview")
-        overview.columnconfigure(1, weight=2, uniform="overview")
-        self.pet_card = self.card(overview, row=0, column=0, rowspan=2, sticky="nsew")
-        self.pet_card.config(bg="#172e35")
-        self.prism_connection = button(self.pet_card, "Prism", self.show_prism, anchor="w", padx=8, pady=2)
-        self.prism_connection.pack(fill="x")
-        self.buddy = self.make_prism_preview(self.pet_card)
-        self.buddy.bind("<Button-1>", self.open_reply_badge)
-        self.buddy.pack()
-        self.pet_name = label(self.pet_card, "Prism preview", size=17, bold=True, justify="center", wraplength=400)
-        self.pet_name.pack(fill="x")
-        self.buddy_status = label(self.pet_card, size=11, color=MUTED, justify="center", wraplength=390)
-        self.buddy_status.pack(fill="x", pady=(2, 0))
-
-        self.timer_card = self.card(overview, row=0, column=1, sticky="ew")
+        overview.columnconfigure(0, weight=1)
+        self.timer_card = self.card(overview, row=0, column=0, sticky="ew", pady=(0, 6))
         self.build_timer(self.timer_card)
-        self.alert_card = self.card(overview, row=1, column=1, sticky="new")
+        self.alert_card = self.card(overview, row=1, column=0, sticky="ew")
         self.build_overview_alerts(self.alert_card)
+        self.health_card = self.card(overview, row=2, column=0, sticky="ew", pady=(6, 0))
+        button(self.health_card, "Source health  ›", lambda: self.show_section("sources"),
+               padx=6, pady=2).pack(anchor="w")
+        self.health_text = label(self.health_card, size=10, color=MUTED, anchor="w", justify="left")
+        self.health_text.pack(fill="x")
+        self.buddy_status = label(self.health_card, size=10, anchor="w", justify="left")
+        self.buddy_status.pack(fill="x")
 
     def build_timer(self, timer):
         timer.columnconfigure(0, weight=1)
@@ -733,44 +813,47 @@ class App:
         for item in (self.ack_button, self.queue_button, self.dismiss_button):
             item.pack(side="left", padx=(0, 4))
 
-    def reflow_overview(self, event):
-        width = max(event.width, self.page.min_content_width) - px(24)
-        short = event.height < px(485)
-        wide = width >= px(570)
-        if (short, wide) != self.overview_layout:
-            self.overview_layout = short, wide
-            overview = self.sections["overview"]
-            group = "overview" if wide else ""
-            overview.columnconfigure(0, weight=3 if wide else 1, uniform=group)
-            overview.columnconfigure(1, weight=2 if wide else 0, uniform=group)
-            self.pet_card.grid_configure(row=0, column=0, rowspan=2 if wide and not short else 1,
-                                         padx=(0, px(10)) if wide else 0, pady=(0, px(7)) if short or not wide else 0)
-            self.timer_card.grid_configure(row=0 if wide else 1, column=1 if wide else 0, pady=(0, px(7)))
-            self.alert_card.grid_configure(row=1 if wide else 2, column=1 if wide and not short else 0,
-                                           columnspan=2 if short and wide else 1)
-            self.alert_actions.grid_configure(row=0 if short and wide else 1, column=1 if short and wide else 0,
-                                               pady=0 if short and wide else (px(5), 0))
-            for card in (self.pet_card, self.timer_card, self.alert_card):
-                card.config(padx=px(11 if short else 15), pady=px(7 if short else 11))
-            self.buddy.resize(146 if short else (278 if wide else 216))
-            self.pet_name.config(font=(FONT, 13 if short else 17, "bold"))
-            self.clock_label.config(font=(FONT, 28 if short else 38, "bold"))
-            if short:
-                self.queue_label.pack_forget()
-            else:
-                self.queue_label.pack(fill="x", pady=(px(3), 0))
-        alert_width = width - px(340) if short and wide else (width*2//5 if wide else width) - px(32)
-        timer_width = (width*2//5 if wide else width) - px(35)
-        for widget in (self.alert_title, self.alert_detail, self.queue_label):
-            widget.config(wraplength=max(px(170), alert_width))
-        self.timer_caption.config(wraplength=max(px(120), timer_width))
-        self.buddy_status.config(wraplength=max(px(120), (width*3//5 if wide else width)-px(40)))
+    def reflow_overview(self, event=None):
+        width = max(self.page.canvas.winfo_width(), self.page.min_content_width) - px(16)
+        short = self.page.canvas.winfo_height() < px(485)
+        self.wide = width >= px(715)
+        right = max(px(365), width * 44 // 100) if self.wide else width
+        left = width - right - px(8) if self.wide else width
+        self.shell.columnconfigure(0, weight=1)
+        self.shell.columnconfigure(1, weight=0, minsize=right if self.wide else 0)
+        self.panel.grid_configure(row=0 if self.wide else 1, column=int(self.wide),
+                                  padx=(px(8), 0) if self.wide else 0,
+                                  pady=0 if self.wide else (px(7), 0))
+        self.alert_nav.config(text="F6" if width < px(425) else self.alert_caption)
+        compact = self.root.winfo_width() < px(360)
+        for item in (self.overview_nav, self.prisms_nav, self.sources_nav, self.settings_button):
+            item.config(padx=px(2 if compact else 6))
+        self.settings_button.config(text="More" if compact else "Settings ▾")
+        size = (left-px(22)) // min(2, len(self.tile_widgets)) - px(18)
+        # Quantize resizes to keep the sprite cache bounded during continuous window resizing.
+        limit = (120 if self.page.canvas.winfo_height() < px(340) else 136) if short else 256
+        side = max(88, min(limit, int(size/UI_SCALE)//8*8))
+        for key, tile in self.tile_widgets.items():
+            self.prism_previews[key].resize(side)
+            for item in (tile.heading, tile.layout, tile.detail, tile.connection):
+                item.config(wraplength=max(px(96), size-px(4)))
+        for card in (self.timer_card, self.alert_card, self.health_card):
+            card.config(padx=px(10), pady=px(6 if short else 10))
+        self.clock_label.config(font=(FONT, 28 if short else 38, "bold"))
+        if short:
+            self.queue_label.pack_forget()
+        else:
+            self.queue_label.pack(fill="x", pady=(px(3), 0))
+        for widget in (self.alert_title, self.alert_detail, self.queue_label, self.timer_caption,
+                       self.buddy_status, self.health_text):
+            widget.config(wraplength=right-px(40))
+        self.diagnostic_title.config(wraplength=left-px(24))
         self.footer.config(wraplength=width)
-
 
     def build_display(self, display):
         display.columnconfigure(0, weight=1)
         left = self.card(display, row=0, column=0, sticky="ew")
+        button(left, "‹ Prisms", self.show_prism, padx=6, pady=3).pack(anchor="w", pady=(0, 6))
         label(left, "SHARED DISPLAY", 10, MINT, True).pack(anchor="w", pady=(0, 3))
         self.view_choice = tk.StringVar(value='Symbol' if self.view_mode == 'symbol' else 'Character')
         self.view_select = ttk.Combobox(left, textvariable=self.view_choice,
@@ -807,34 +890,18 @@ class App:
         tk.Checkbutton(left, text="Gentle animation", variable=self.motion, command=self.change_motion,
                        bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD,
                        activeforeground=TEXT, font=(FONT, 10), takefocus=True).pack(anchor="w", pady=(5, 0))
-        preview = self.card(display, row=0, column=1, sticky="n")
-        label(preview, "Shared preview", 10, MUTED, True).pack(anchor="w", pady=(0, 3))
-        self.display_buddy = self.make_prism_preview(preview)
-        self.display_buddy.bind("<Button-1>", self.open_reply_badge)
-        self.display_buddy.pack(anchor="w")
-
-        def layout(event):
-            wide = event.width >= left.winfo_reqwidth() + px(285)
-            preview.grid_configure(row=0 if wide else 1, column=1 if wide else 0, sticky="n" if wide else "ew")
-            self.display_buddy.resize(240 if wide else 160)
-
-        display.bind("<Configure>", layout)
 
     def show_prism(self):
         self.show_section("prism")
-        self.prism_back.focus_set()
-
-    def leave_prism(self):
-        self.show_section("overview")
-        self.prism_connection.focus_set()
+        self.prism_list.focus_set()
 
     def build_prism(self, prism):
         prism.columnconfigure(0, weight=1)
         panel = self.card(prism, row=0, column=0, sticky="ew")
         header = tk.Frame(panel, bg=CARD)
         header.pack(fill="x")
-        self.prism_back = button(header, "‹ Overview", self.leave_prism, padx=6)
-        self.prism_back.pack(side="left")
+        self.display_nav = button(header, "Shared defaults…", lambda: self.show_section("display"), padx=6)
+        self.display_nav.pack(side="left")
         button(header, "Add prism…", self.open_prism_pair, padx=8).pack(side="right")
         label(panel, "Prisms", 15, bold=True).pack(anchor="w", pady=(8, 0))
         table_row = tk.Frame(panel, bg=CARD)
@@ -844,15 +911,16 @@ class App:
         self.prism_list.heading("name", text="Name")
         self.prism_list.heading("status", text="Connection")
         self.prism_list.heading("routing", text="Delivery")
-        self.prism_list.column("name", width=100, minwidth=65)
-        self.prism_list.column("status", width=110, minwidth=75)
-        self.prism_list.column("routing", width=80, minwidth=60)
+        self.prism_list.column("name", width=px(94), minwidth=px(65))
+        self.prism_list.column("status", width=px(110), minwidth=px(75))
+        self.prism_list.column("routing", width=px(76), minwidth=px(60))
         self.prism_list.pack(side="left", fill="x", expand=True)
         scroll = ttk.Scrollbar(table_row, orient="vertical", command=self.prism_list.yview)
         scroll.pack(side="right", fill="y")
         self.prism_list.configure(yscrollcommand=scroll.set)
         self.prism_list.bind("<<TreeviewSelect>>", lambda _: self.render())
-        label(panel, "SELECTED PRISM", 10, MINT, True).pack(anchor="w", pady=(10, 2))
+        self.room_heading = label(panel, "SELECTED PRISM", 11, MINT, True, wraplength=280, justify="left")
+        self.room_heading.pack(anchor="w", pady=(10, 2))
         actions = tk.Frame(panel, bg=CARD)
         actions.pack(fill="x")
         for index, (text, action) in enumerate((
@@ -875,8 +943,9 @@ class App:
         panel = self.card(sources, row=0, column=0, sticky="ew")
         panel.columnconfigure(0, weight=1)
         label(panel, "Sources", 15, bold=True).grid(row=0, column=0, sticky="w")
-        button(panel, "Route to prisms…", self.show_prism, padx=6, pady=2).grid(
-            row=0, column=1, columnspan=2, sticky="e")
+        self.service_button = button(panel, "Pets & outages…", self.open_services, padx=4, pady=2)
+        self.service_button.grid(row=0, column=1, sticky="e")
+        button(panel, "Routing…", self.show_prism, padx=4, pady=2).grid(row=0, column=2, sticky="e")
         self.source_labels = {}
         self.source_buttons = {}
         self.source_windows = {}
@@ -911,6 +980,63 @@ class App:
                 summary.grid_configure(columnspan=2 if narrow else 1)
                 summary.config(wraplength=max(px(130), event.width-px(155 if narrow else 315)))
         panel.bind("<Configure>", resize)
+
+    def open_services(self):
+        if getattr(self, "service_window", None) and self.service_window.winfo_exists():
+            self.service_window.lift()
+            return self.service_window
+        win = self.service_window = tk.Toplevel(self.root)
+        win.title("Service pets & outages")
+        win.transient(self.root)
+        fit_window(win, px(462), px(566))
+        actions = ttk.Frame(win, padding=px(8))
+        actions.pack(side="bottom", fill="x")
+        page = ScrollPane(win, background=CARD)
+        form = tk.Frame(page.canvas, bg=CARD, padx=px(14), pady=px(10))
+        page.set_content(form)
+        form.columnconfigure(1, weight=1)
+        pets, modes = {}, {}
+
+        def section(row, title, text):
+            label(form, title, 12, MINT, True).grid(row=row, column=0, columnspan=2, sticky="w")
+            label(form, text, 10, MUTED, justify="left", wraplength=px(278)).grid(
+                row=row+1, column=0, columnspan=2, sticky="w", pady=(0, px(6)))
+
+        def selector(row, key, choices, value):
+            label(form, SOURCES[key], 10).grid(row=row, column=0, sticky="w", padx=(0, px(6)))
+            field = ttk.Combobox(form, values=tuple(choices.values()), state="readonly", width=16)
+            field.current(tuple(choices).index(value))
+            field.grid(row=row, column=1, sticky="ew", pady=px(2))
+            return field
+
+        section(0, "Pet during activity", "Each prism uses the pet for its current activity. Idle returns to the shared pet.")
+        for row, key in enumerate(PET_SOURCES, 2):
+            pets[key] = selector(row, key, PETS, self.model.services.pets.get(key, "default"))
+        start = 2 + len(pets)
+        section(start, "If unavailable", "Silent keeps watching. Brief notices shrink to a badge after five seconds.")
+        for row, key in enumerate(SERVICES, start+2):
+            modes[key] = selector(row, key, MODES, self.model.services.mode(key))
+        label(form, "NET · Internet     CX · Codex     CUI · ComfyUI     LM · LM Studio", 9,
+              MUTED, justify="left", wraplength=px(275)).grid(row=start+2+len(modes), column=0,
+                                                            columnspan=2, sticky="w", pady=px(6))
+
+        def save():
+            previous = self.model.services
+            self.model.services = ServiceOptions(
+                {key: tuple(PETS)[field.current()] for key, field in pets.items() if field.current()},
+                {key: tuple(MODES)[field.current()] for key, field in modes.items()})
+            if not self.persist():
+                self.model.services = previous
+                messagebox.showerror("Service settings", "Could not save service settings.", parent=win)
+                return
+            win.destroy()
+            self.render()
+
+        ttk.Button(actions, text="Save", command=save).pack(side="right")
+        ttk.Button(actions, text="Cancel", command=win.destroy).pack(side="right", padx=px(6))
+        win.bind("<Escape>", lambda _: win.destroy())
+        pets["codex"].focus_set()
+        return win
 
     def configure_source(self, name, action):
         window = self.source_windows.get(name)
@@ -976,23 +1102,19 @@ class App:
             if indicator.cget("text") != status:
                 indicator.config(text=status, fg=AMBER if status in ("Offline", "Unavailable", "Access restricted") else TEXT)
 
+        monitored = []
+        for name, (_, indicator) in self.source_labels.items():
+            status = indicator.cget("text")
+            key = next((k for k, service in SERVICES.items() if name == service), None)
+            if key and self.model.services.mode(key) == "silent" and status in ("Offline", "Unavailable"):
+                continue
+            if status not in ("Off", "Windows only", "Not connected"):
+                monitored.append(f"{name} · {status}")
+        self.health_text.config(text="\n".join(monitored) or "Manage watchers in Sources")
+
     def build_diagnostics(self, diagnostics):
         diagnostics.columnconfigure(0, weight=1)
-        preview = self.card(diagnostics, row=0, column=1, sticky="n")
-        self.diagnostic_title = label(preview, "Shared preview", 10, MUTED, True, wraplength=210, justify="left")
-        self.diagnostic_title.pack(anchor="w", pady=(0, 5))
-        self.diagnostic_buddy = self.make_prism_preview(preview)
-        self.diagnostic_buddy.pack()
-        self.diagnostic_buddy.bind("<Button-1>", self.open_reply_badge)
         tests = self.card(diagnostics, row=0, column=0, sticky="new")
-
-        def layout(event):
-            wide = event.width >= tests.winfo_reqwidth() + px(285)
-            preview.grid_configure(row=0, column=1 if wide else 0, sticky="n" if wide else "w")
-            tests.grid_configure(row=0 if wide else 1, column=0)
-            self.diagnostic_buddy.resize(240 if wide else 146)
-
-        diagnostics.bind("<Configure>", layout)
         label(tests, "TRY THE SIGNALS", 10, BLUE, True).pack(anchor="w")
         label(tests, "Send tests to", 10, MUTED).pack(anchor="w", pady=(7, 2))
         self.diagnostic_picker = ttk.Combobox(tests, state="readonly", width=25)
@@ -1033,8 +1155,8 @@ class App:
         self.session_summary.pack(anchor="w")
 
     def refresh_diagnostic_targets(self):
-        self.diagnostic_ids = (None, "desktop", *self.prism_devices)
-        self.diagnostic_picker.configure(values=("All prisms", "Desktop only",
+        self.diagnostic_ids = ("desktop", None, *self.prism_devices)
+        self.diagnostic_picker.configure(values=("Desktop only", "All prisms",
                                                  *(f"Prism · {d.name}" for d in self.prism_devices.values())))
         if self.diagnostic_target not in self.diagnostic_ids:
             self.diagnostic_target = "desktop"
@@ -1048,9 +1170,7 @@ class App:
             self.clear_simulations()
 
     def build_menu(self):
-        menu = tk.Menu(self.root)
-        view = tk.Menu(menu, tearoff=False)
-        menu.add_cascade(label="View", menu=view, underline=0)
+        view = self.settings_menu = tk.Menu(self.root, tearoff=False)
         view.add_command(label="Maximize / Restore", accelerator="F11",
                          command=lambda: maximize_or_restore(self.root))
         view.add_command(label="Floating view", accelerator="Ctrl+M", command=self.open_compact)
@@ -1065,12 +1185,10 @@ class App:
             view.add_checkbutton(label="Start at Windows sign-in", variable=self.start_at_login,
                                  state=state, command=self.toggle_startup)
         view.add_command(label="Alert queue…", accelerator="F6", command=self.open_alert_queue)
-        view.add_command(label="Layouts, clock & carousel…", command=self.open_prism_sleep)
-        view.add_separator()
-        for name, section in (("Overview", "overview"), ("Pet & Display", "display"),
-                              ("Sources", "sources"), ("Prisms", "prism"), ("Diagnostics", "diagnostics")):
-            view.add_command(label=name, command=lambda target=section: self.show_section(target))
-        self.root.configure(menu=menu)
+
+    def open_settings(self):
+        button = self.settings_button
+        self.settings_menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
 
     def update_pet_choices(self):
         self.pet_entries = self.library.entries()
@@ -1125,6 +1243,7 @@ class App:
         if hasattr(self, 'prism_list'):
             self.refresh_diagnostic_targets()
             self.refresh_prism_list()
+            self.refresh_tiles()
             if select in devices:
                 self.prism_list.selection_set(select)
                 self.prism_list.see(select)
@@ -1155,8 +1274,7 @@ class App:
         if device:
             self.diagnostic_picker.current(self.diagnostic_ids.index(device.id))
             self.choose_diagnostic_target()
-            self.show_section("diagnostics")
-            self.diagnostic_picker.focus_set()
+            self.open_tests()
 
     def edit_prism_routing(self):
         device = self.selected_prism()
@@ -1520,30 +1638,39 @@ class App:
         self.render()
         return self.clock_error
 
-    def sync_prism_displays(self, rooms, history):
-        options, pet = self.model.idle_clock, self.pet
+    def activity_art(self, choice):
+        if choice == "robot":
+            return None
+        return self.prism_pet if choice == "diogenes" else self.pet
+
+    def sync_prism_displays(self, rooms, history, frames=None):
+        options = self.model.idle_clock
+        if getattr(self, "clock_options", None) != options:
+            self.clock_options = options
+            self.clock_payloads = {}
         carousel = self.model.carousel
         self.clock_error = self.graph_error = ""
         for identity, link in self.prism_links.items():
             room = rooms[identity]
+            choice = frames[identity].output.feed.pet if frames else "default"
+            pet = self.activity_art(choice)
             views = (carousel.views if carousel.enabled and self.prism_devices[identity].settings.default is None
                      else (room.default,))
             artwork = None
             if room.idle != "blank" or any(v in PET_MODES or v in ("main", "overlay") for v in views):
-                key = replace(options, placement="idle"), pet
-                if key != getattr(self, "clock_payload_key", None):
+                if pet not in self.clock_payloads:
                     try:
-                        self.clock_payload = ClockArtwork(*key).payload()
+                        self.clock_payloads[pet] = ClockArtwork(replace(options, placement="idle"), pet).payload()
                     except (ImportError, OSError, ValueError):
-                        self.clock_payload = None
-                    self.clock_payload_key = key
-                artwork = self.clock_payload
+                        self.clock_payloads[pet] = None
+                artwork = self.clock_payloads[pet]
                 if artwork is None:
                     self.clock_error = "Clock artwork could not load. Check the image tools and selected pet."
             link.set_display_mode(room.view)
             link.set_alert_pulses(room.pulses, room.quiet)
             link.set_usage_animation(room.motion)
-            link.set_symbol_style("robot" if pet is None else "diogenes", options.legend)
+            # SYMBOLS is persistent. V13 carries the activity override in RAM.
+            link.set_symbol_style("robot" if self.pet is None else "diogenes", options.legend)
             link.set_idle_sleep(room.minutes if room.idle == "blank" else 0)
             minutes = room.minutes if room.idle not in ("keep", "blank") and artwork is not None else 0
             link.set_idle_clock(minutes, artwork, placement=room.placement, transparent=options.transparent)
@@ -1556,9 +1683,10 @@ class App:
                 delay = 0 if main or image is None else room.minutes
                 link.set_idle_graph(delay, mode if image else "", image, main=main)
 
-    def set_preview_pet(self, canvas):
-        canvas.pet = None if self.pet is None else self.prism_pet
-        canvas.symbol_pack = "robot" if self.pet is None else "diogenes"
+    def set_preview_pet(self, canvas, choice="default"):
+        canvas.clock_pet = self.activity_art(choice)
+        canvas.pet = None if canvas.clock_pet is None else self.prism_pet
+        canvas.symbol_pack = "robot" if canvas.pet is None else "diogenes"
         canvas.symbol_view = self.view_mode == "symbol"
 
     def make_prism_preview(self, parent):
@@ -1567,10 +1695,11 @@ class App:
         return canvas
 
     def preview_clock_art(self, options, owner):
-        key = options, self.pet
+        pet = getattr(owner, "clock_pet", self.pet)
+        key = options, pet
         if getattr(owner, "preview_clock_key", None) != key:
             try:
-                owner.preview_clock = ClockArtwork(options, self.pet)
+                owner.preview_clock = ClockArtwork(options, pet)
             except (OSError, ImportError, ValueError):
                 owner.preview_clock = None
             owner.preview_clock_key = key
@@ -1582,9 +1711,10 @@ class App:
 
     def draw_graph(self, canvas, mode, history, snapshot, *, main=False, offline=False, queued=0, motion=None):
         from PIL import ImageTk
-        if mode in PET_MODES and (not hasattr(canvas, "graph_pet_tiles") or canvas.graph_pet_source is not self.pet):
-            canvas.graph_pet_tiles = pet_tiles(self.pet, True)
-            canvas.graph_pet_source = self.pet
+        pet = getattr(canvas, "clock_pet", self.pet)
+        if mode in PET_MODES and (not hasattr(canvas, "graph_pet_tiles") or canvas.graph_pet_source is not pet):
+            canvas.graph_pet_tiles = pet_tiles(pet, True)
+            canvas.graph_pet_source = pet
         image = graph_preview(mode, history, getattr(canvas, "graph_pet_tiles", None),
                               int(time.monotonic() * 1000), not self.model.reduced_motion if motion is None else motion,
                               offline, main=main)
@@ -1858,6 +1988,7 @@ class App:
     def apply_pet(self, key):
         pet = self.library.select(key)
         self.selected_pet, self.pet = key, pet
+        self.clock_payloads = {}
         if self.compact is not None:
             self.compact_buddy.pet = pet
             self.compact_buddy.symbol_pack = "robot" if pet is None else "diogenes"
@@ -2125,6 +2256,8 @@ class App:
         return window
 
     def reset_test_signals(self):
+        self.sample_rooms = {}
+        self.slide_preview = False
         self.diagnostic_timer = None
         self.usage_preview = None
         self.connection_preview = None
@@ -2237,6 +2370,8 @@ class App:
         badge = event.widget.bbox("finished_replies")
         if badge and badge[0] <= event.x < badge[2] and badge[1] <= event.y < badge[3]:
             self.open_alert_queue(event, focus_replies=True)
+            return True
+        return False
 
     def open_alert_queue(self, event=None, *, focus_replies=False, parent=None):
         if self.queue_window is not None:
@@ -2325,7 +2460,7 @@ class App:
         if self.queue_window is None:
             return
         waiting = self.model.waiting_test_inputs()
-        badge_keys = {alert.key for alert in attention.parked_replies}
+        badge_keys = {alert.key for alert in attention.parked}
         entries = []
         current = attention.foreground
         visible_first = ([current] if current else []) + [
@@ -2337,6 +2472,8 @@ class App:
             timestamp = datetime.fromtimestamp(alert.created).strftime("%H:%M:%S")
             session = self.model.sessions.get(alert.session_id)
             title = ("Test · " if alert.simulated else "") + alert.title
+            if alert.kind == "input" and not alert.simulated:
+                title = "Codex question" if alert.dismissible else "Codex approval"
             if session is not None:
                 title += f" · {session.label}"
             test_session = None
@@ -2370,44 +2507,99 @@ class App:
         self.persist()
         self.render()
 
+    def preview_next(self):
+        # Step through the artwork without changing any device's dwell time.
+        self.slide_preview = True
+        for key in self.prism_previews:
+            if key not in self.sample_rooms:
+                self.sample_rooms[key] = deepcopy(self.playback[key])
+            self.sample_rooms[key].rotation.advance()
+        self.render()
+
     def route_prisms(self, preview, live, queued_jobs, preview_model, live_model):
         target = self.diagnostic_target
-        settings = {key: device.settings for key, device in self.prism_devices.items()}
-        settings[None] = PrismSettings()
         now = time.monotonic()
-        carousel = self.model.carousel
-        default = self.model.default_graph or self.model.idle_clock.placement
-        rooms, due, outputs = {}, {}, {}
-        for key, prefs in settings.items():
-            test = key is None or target is None or key == target
-            routing = self.prism_devices[key].routing if key else Routing()
-            rotating = carousel.enabled and prefs.default is None
-            router = self.room_routers.setdefault(key, RoomRouter())
-            output = outputs[key] = router.project(preview_model if test else live_model, preview if test else live,
-                                                   queued_jobs, routing, rotating, now)
-            room = prefs.resolve(self.model, self.view_mode, default)
-            delay = self.idle_delays.setdefault(key, IdleDelay())
-            due[key] = delay.due(now, room, output.feed, output.queued)
+        testing = (preview != live or preview_model.alerts != live_model.alerts
+                   or preview_model.sessions != live_model.sessions or self.usage_preview is not None
+                   or self.connection_preview is not None or self.load_preview is not None)
+        if target != "desktop" or not self.model.carousel.enabled or (
+                self.prism_devices and all(d.settings.default is not None for d in self.prism_devices.values())):
+            self.slide_preview = False
+        sampling = target == "desktop" and (testing or self.slide_preview)
+        if not sampling:
+            self.sample_rooms.clear()
+        actual, tiles = {}, {}
+        for key in self.prism_devices or (None,):
+            device = self.prism_devices.get(key)
+            prefs = device.settings if device else PrismSettings()
+            rules = device.routing if device else Routing()
             link = self.prism_links.get(key)
-            paused = (not rotating or due[key] or output.feed.snapshot[0] not in ORDINARY
-                      or bool(link and link.status.startswith("Disconnected")))
-            rotation = self.room_rotations.setdefault(key, CarouselRotation())
-            frame = rotation.view(carousel, now, paused=paused)
-            rooms[key] = replace(room, default=frame) if rotating else room
-        history = self.graph_history() if any(any(room.graphs) for room in rooms.values()) else None
+            playback = self.playback.setdefault(key, RoomPlayback())
+            send_test = target is None or key == target
+            model, feed = (preview_model, preview) if send_test else (live_model, live)
+            actual[key] = playback.frame(prefs, rules, self.view_mode, model, feed, queued_jobs, now,
+                                         disconnected=bool(link and link.status.startswith("Disconnected")))
+            if sampling:
+                if key not in self.sample_rooms:
+                    self.sample_rooms[key] = deepcopy(playback)
+                tiles[key] = self.sample_rooms[key].frame(prefs, rules, self.view_mode, preview_model,
+                                                          preview, queued_jobs, now, manual=self.slide_preview)
+            else:
+                tiles[key] = actual[key]
+        rooms = {k: frame.layout for k, frame in actual.items()}
+        graphs = any(any(f.layout.graphs) for f in (*actual.values(), *tiles.values()))
+        history = self.graph_history() if graphs else None
         if self.prism_links:
-            self.sync_prism_displays(rooms, history)
+            self.sync_prism_displays(rooms, history, actual)
             for key, link in self.prism_links.items():
-                outputs[key].feed.send(link, min(MAX_QUEUED_JOBS, outputs[key].queued))
-        selected = self.prism_devices.get(target)
-        if selected:
-            link = self.prism_links.get(target)
-            title = f"{selected.name} · {link.status if link else 'Not paired'}"
-        else:
-            title = "Shared preview" if target is None else "Desktop only"
-        self.diagnostic_title.config(text=title)
-        key = target if selected and self.active_section == "diagnostics" else None
-        return rooms, rooms[key], due[key], history, outputs[key]
+                output = actual[key].output
+                output.feed.send(link, min(MAX_QUEUED_JOBS, output.queued))
+        return rooms, tiles, history, testing
+
+    def draw_tiles(self, tiles, history, testing):
+        target = self.diagnostic_target
+        selected = self.selected_prism()
+        preview_only = target == "desktop"
+        destination = ("Desktop only" if preview_only else
+                       self.prism_devices[target].name if target else "All prisms")
+        prefix = "Testing" if testing else "Slide preview" if self.slide_preview else "Test target"
+        self.diagnostic_title.config(text=f"{prefix} · {destination}", fg=MUTED if preview_only else AMBER)
+        can_step = preview_only and any(frame.slide is not None for frame in tiles.values())
+        self.next_slide.config(state="normal" if can_step else "disabled")
+        self.clear_tests.config(state="normal" if testing or self.slide_preview else "disabled")
+        for key, frame in tiles.items():
+            tile = self.tile_widgets[key]
+            highlight = self.active_section == "prism" and selected and selected.id == key
+            tile.frame.config(highlightbackground=MINT if highlight else EDGE)
+            link = self.prism_links.get(key)
+            status = link.status if link else "Not paired"
+            if status.startswith("Disconnected"):
+                status = "Disconnected"
+            sample = (testing and target in (None, "desktop", key)) or (self.slide_preview and frame.slide is not None)
+            tile.connection.config(text=("Test · " if sample else "") + status,
+                              fg=AMBER if sample else MINT if status == "Connected" else MUTED)
+            mode = self.draw_room(self.prism_previews[key], frame, history)
+            room = frame.layout
+            if mode in ("default_graph", "idle_graph"):
+                title = DEFAULT_DISPLAYS[room.default if mode == "default_graph" else room.idle]
+            elif mode in ("clock", "main"):
+                title = "Clock"
+            elif mode == "overlay":
+                title = "Clock + symbol"
+            elif mode == "blank":
+                title = "Screen off"
+            else:
+                title = room.view.title()
+            tile.layout.config(text=title)
+            if frame.output.feed.snapshot[0] not in ORDINARY and not frame.usage_parked:
+                caption = "Status override"
+            elif frame.idle_due:
+                caption = "After idle delay"
+            elif frame.slide is not None:
+                caption = f"Carousel · {frame.slide+1} of {len(self.model.carousel.views)}"
+            else:
+                caption = "Fixed layout"
+            tile.detail.config(text=caption)
 
     def render(self):
         codex = self.usage_monitor.snapshot if self.usage_monitor else UsageProbe()
@@ -2461,21 +2653,22 @@ class App:
         test_feed = Feed.capture(preview, self.started or bool(self.diagnostic_timer), attention,
                                  preview.timer_reading() if self.diagnostic_timer else value, load_flags)
         live_feed = Feed.capture(live, self.started, live.attention(), value, actual_load)
-        rooms, layout, idle_due, history, output = self.route_prisms(
+        rooms, tiles, history, testing = self.route_prisms(
             test_feed, live_feed, queued_jobs, preview, live)
         snapshot = test_feed.snapshot
         state = snapshot[0]
         if self.prism_links:
             connected = sum(link.status == "Connected" for link in self.prism_links.values())
-            self.prism_connection.config(text=f"Prisms · {connected}/{len(self.prism_devices)} connected  ›",
+            self.prism_connection.config(text=f"{connected}/{len(self.prism_devices)} connected  ›",
                                          fg=TEXT if connected else MUTED)
         else:
-            self.prism_connection.config(text="Prisms · Not paired  ›", fg=MUTED)
+            self.prism_connection.config(text="Pair a prism  ›", fg=MUTED)
         self.refresh_prism_list()
         selected = self.selected_prism()
         link = self.prism_links.get(selected.id) if selected else None
         extra = self.schedule_error or self.schedule_target_text
         lines = [self.prism_registry_error] if self.prism_registry_error else []
+        self.room_heading.config(text=selected.name if selected else "Select a prism")
         if selected:
             display = "Custom display" if selected.settings.saved() else "Shared display"
             delivery = "Custom routing" if selected.routing != Routing() else "Mirroring"
@@ -2485,6 +2678,8 @@ class App:
         if extra:
             lines.append(extra)
         if link:
+            if link.service_supported is False:
+                lines.append("Update firmware for service pets and outage badges.")
             if link.flash_supported is False:
                 lines.append("Update firmware for all pulse patterns and offline timer rules.")
             timer_status = link.countdown_status()
@@ -2531,7 +2726,7 @@ class App:
         queue = attention.pending
         current = attention.foreground
         self.foreground_key = current.key if current else None
-        parked = attention.parked_replies
+        parked = attention.parked
         total = len(queue)
         pending = f"{total} pending alert" if total == 1 else f"{total} pending alerts"
         repeats = f"  (×{current.count})" if current and current.count > 1 else ""
@@ -2544,21 +2739,23 @@ class App:
         if comfyui:
             if comfyui.reachable is True:
                 comfyui_caption = f"ComfyUI · {comfyui.running} running · {queued_jobs} queued"
-            else:
-                comfyui_caption = "Checking ComfyUI…" if comfyui.reachable is None else "ComfyUI unavailable"
+            elif comfyui.reachable is None:
+                comfyui_caption = "Checking ComfyUI…"
         notes = tuple(dict.fromkeys(value for value in (connection_label, usage, hardware, comfyui_caption)
                                     if value and value != status))
         buddy_caption = "\n".join((status, *notes))
-        if self.active_section == "sources":
+        if self.active_section in ("sources", "overview"):
             self.refresh_sources()
-        signature = (mood, buddy_caption, self.foreground_key, len(parked), tuple(self.model.counts()),
+        signature = (mood, buddy_caption, self.foreground_key, len(parked), self.model.alert_rules.question_minutes,
+                     tuple(self.model.counts()),
                      tuple((a.key, a.count) for a in queue),
                      tuple((k, v.turn, v.status) for k, v in self.model.sessions.items()))
         if signature != self.last_render:
             self.dismiss_button.config(state="normal" if any(alert.dismissible for alert in queue) else "disabled")
             self.buddy_status.config(text="\n".join((usage, *notes) if usage and usage == status else notes), fg=AMBER if usage or issue else TEXT)
             self.alert_count.config(text=pending)
-            self.alert_nav.config(text=f"Alerts ({total})" if total else "Alerts")
+            self.alert_caption = f"Alerts ({total})" if total else "Alerts"
+            self.alert_nav.config(text=self.alert_caption if self.page.canvas.winfo_width() >= px(441) else "F6")
             working, waiting, replies = self.model.counts()
             self.counters.config(text=f"{working} working   ·   {waiting} need input   ·   {replies} unread")
             summaries = [f"{s.label}: {SESSION_LABELS[s.status]}" for s in self.model.sessions.values()]
@@ -2581,62 +2778,57 @@ class App:
                 if not current.dismissible:
                     hint = "Resolve the pending request in Codex."
                     ack_label = "Open Codex to respond"
+                elif current.notice_type == "question":
+                    hint = f"Moves to the envelope after {self.model.alert_rules.question_minutes} min."
+                    ack_label = "Dismiss  F5"
+                    if not current.simulated:
+                        self.alert_detail.config(text="Dismiss here or answer in Codex. Dismissing leaves the question open there.")
                 elif current.kind == "reply":
                     hint = "This reply moves to the green badge after 15 seconds."
                     ack_label = "Got it  F5"
                 else:
                     hint = "Stays here until you acknowledge it."
-                    ack_label = "Dismiss notice  F5" if current.kind == "input" else "Got it  F5"
+                    ack_label = "Dismiss  F5" if current.kind == "input" else "Got it  F5"
                 self.queue_label.config(text=breakdown or hint)
                 self.ack_button.config(text=ack_label, state="normal" if current.dismissible else "disabled")
+                if not current.dismissible:
+                    self.ack_button.pack_forget()
+                    self.queue_label.config(text=hint)
             else:
                 title = "All clear"
-                if waiting:
+                if self.model.waiting_test_approval():
                     title = status
+                elif any(a.kind == "input" for a in parked):
+                    title = "Question pending" if len(parked) == 1 else f"{len(parked)} notices in the envelope"
                 elif parked:
                     title = f"{len(parked)} finished {'reply' if len(parked) == 1 else 'replies'}"
+                elif waiting:
+                    title = "Test session waiting"
                 self.alert_title.config(text=title, fg=TEXT)
                 detail = "Alerts stay here until acknowledged."
-                if waiting:
+                if parked:
+                    detail = "Open Alert queue (F6) to review or dismiss notices."
+                elif waiting:
                     detail = "Open Alert queue to resolve waiting test requests."
-                elif parked:
-                    detail = "Open Alert queue or click the green badge to review finished replies."
                 self.alert_detail.config(text=detail)
                 self.queue_label.config(text=breakdown)
                 self.ack_button.config(state="disabled", text="Got it")
+            if (not current or current.dismissible) and not self.ack_button.winfo_manager():
+                self.ack_button.pack(side="left", before=self.queue_button, padx=(0, px(4)))
             self.last_render = signature
         artwork = {"low_usage": low_usage and state not in CLAUDE_STATES and (working or not self.model.comfyui_work),
                    "closed_working": self.model.usage_closed_working,
                    "connection": issue if mood == "connection" else None}
-        snapshot = output.feed.snapshot
-        state = snapshot[0]
-        prism_mood = output.model.mood(output.attention)
-        prism_art = {"low_usage": bool(output.model.codex_usage and output.model.codex_usage.level == "near"
-                                        and state not in CLAUDE_STATES and (output.model.counts()[0]
-                                        or output.model.timer.running or not output.model.comfyui_work)),
-                     "closed_working": output.model.usage_closed_working,
-                     "connection": output.model.connection_issue if prism_mood == "connection" else None}
-        graph, default_graph = layout.graphs
-        options = replace(self.model.idle_clock, placement=layout.placement)
-        canvas = self.prism_previews.get(self.active_section, self.buddy)
-        canvas.symbol_view = layout.view == "symbol"
-        mode = screen_mode(state, options.placement, canvas.symbol_view, idle_due,
-                           layout.idle == "blank", graph, default_graph)
-        if mode in ("idle_graph", "default_graph"):
-            main = mode == "default_graph"
-            self.draw_graph(canvas, default_graph if main else graph, history, snapshot, main=main,
-                            queued=output.queued, motion=layout.motion)
-        else:
-            clock = self.preview_clock_art(options, self) if mode in ("overlay", "main", "clock") else None
-            if clock is None and mode in ("main", "clock", "overlay"):
-                mode = "status"
-            canvas.draw_prism(snapshot, prism_mood, layout.motion, prism_art, mode, clock, output.queued, output.feed.load)
+        self.draw_tiles(tiles, history, testing)
         self.sync_alert_queue(attention)
         if self.compact is not None:
+            self.compact_buddy.pet = self.activity_art(test_feed.pet)
+            self.compact_buddy.symbol_pack = "robot" if self.compact_buddy.pet is None else "diogenes"
             self.compact_buddy.draw(mood, not self.model.reduced_motion, **artwork)
             self.compact_buddy.draw_reply_badge(len(parked))
             self.compact_buddy.draw_queued_jobs(queued_jobs)
             self.compact_buddy.draw_load_badges(load_flags)
+            self.compact_buddy.draw_service_badge(test_feed.badges, queued_jobs)
             self.compact_status.config(text=status + repeats, fg=AMBER if status in (usage, connection_label) else TEXT)
             self.compact_clock.config(text=f"{clock_text(shown)}  ·  {self.task.get() if not self.started else t.label}")
             self.compact_progress["value"] = self.progress["value"]
@@ -2650,6 +2842,36 @@ class App:
             self.compact_ack.config(state=self.ack_button.cget("state"),
                                     text=self.ack_button.cget("text"))
             self.compact_dismiss.config(state=self.dismiss_button.cget("state"))
+
+    def draw_room(self, canvas, frame, history):
+        layout, output = frame.layout, frame.output
+        snapshot = output.feed.snapshot
+        state = snapshot[0]
+        model = output.model
+        mood = model.mood(output.attention)
+        art = {"low_usage": bool(model.codex_usage and model.codex_usage.level == "near"
+                                 and state not in CLAUDE_STATES and (model.counts()[0]
+                                 or model.timer.running or not model.comfyui_work)),
+               "closed_working": model.usage_closed_working,
+               "connection": model.connection_issue if mood == "connection" else None}
+        graph, default_graph = layout.graphs
+        options = replace(self.model.idle_clock, placement=layout.placement)
+        self.set_preview_pet(canvas, output.feed.pet)
+        canvas.symbol_view = layout.view == "symbol"
+        mode = screen_mode(state, options.placement, canvas.symbol_view, frame.idle_due,
+                           layout.idle == "blank", graph, default_graph)
+        if mode in ("idle_graph", "default_graph"):
+            main = mode == "default_graph"
+            self.draw_graph(canvas, default_graph if main else graph, history, snapshot, main=main,
+                            queued=output.queued, motion=layout.motion)
+        else:
+            clock = self.preview_clock_art(options, canvas) if mode in ("overlay", "main", "clock") else None
+            if clock is None and mode in ("main", "clock", "overlay"):
+                mode = "status"
+            canvas.draw_prism(snapshot, mood, layout.motion, art, mode, clock, output.queued, output.feed.load, badges=output.feed.badges)
+        if mode != "blank":
+            canvas.draw_service_badge(output.feed.badges, output.queued)
+        return mode
 
     def preview_value(self):
         try:
@@ -2805,8 +3027,7 @@ class App:
             self.update_calendar_notices(datetime.now(timezone.utc))
         self.update_brightness_schedule()
         self.render()
-        preview = self.prism_previews.get(self.active_section, self.buddy)
-        moving = preview.usage_in_motion or (self.compact is not None and self.compact_buddy.usage_in_motion)
+        moving = any(p.usage_in_motion for p in self.prism_previews.values()) or (self.compact is not None and self.compact_buddy.usage_in_motion)
         self.root.after(35 if moving else 200, self.refresh)
 
     def close(self):

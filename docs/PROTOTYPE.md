@@ -10,8 +10,9 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
 
 ## What works now
 
-- Overview keeps the pet, timer, and alerts together. The timer expands when started and collapses after reset. Short windows place the alert controls below the pet and timer. **F6** opens the alert queue without scrolling.
-- **Pet & Display** shows shared appearance settings alongside the preview on wide windows and above it on narrow windows. **Sources** shows each watcher's scope and status. Choose **Configure…** on its row to change it. Open **Prisms** from the navigation bar, Overview or the View menu for pairing and firmware. **View → Diagnostics** contains test signals.
+- **Home** shows named previews, the timer, alerts and source health. The timer expands when started and collapses after reset. **F6** opens the alert queue without scrolling.
+- Select a tile under **My prisms** to edit that room. **Prisms → Shared defaults** manages the pet, layout, brightness and alert defaults. **Sources** shows each watcher's scope and status. Choose **Configure…** on its row to change it.
+- Each tile draws the desktop's projection of that room's routed activity, including its view, idle delay and carousel position. The connection label reports link status. The preview cannot confirm LCD brightness or the last frame on a disconnected device. Without paired devices, one tile previews shared settings.
 - Diogenes V2 artwork with two-pose character loops and three-pose motifs inside fixed symbol tiles.
 - A pet selector with local import and deletion; the selected pet appears in both windows and persists across restarts. See [pet instructions](PETS.md).
 - Optional exported Codex pet PNG artwork via `--pet-sheet`; `--default-buddy` restores the original robot. See [pet integration](PETS.md).
@@ -21,15 +22,17 @@ On a Windows PC with Python file associations, double-click `Desk Buddy.pyw` for
   share the top tier and appear in arrival order. A new reply can briefly take
   the foreground before returning to a blocking request or the current activity.
 - Two independent simulated AI sessions, unread reply counters and interrupt states.
-- A movable, always-on-top floating view. Open it with the button or Ctrl+M.
+- A movable, always-on-top floating view. Open it with **Settings → Floating view** or Ctrl+M.
 - Keyboard shortcuts while either app window is focused: F1 tests a name alert; F2 shows working; F3 requests approval; F4 shows a ready reply.
 - Local timer and motion-setting persistence. Saved state stays next to the application in `.local/state.json`.
 
 ### Testing one prism
 
-Open **View → Diagnostics** and choose **Send tests to**. Each launch starts
-with **All prisms**. Choose **Desktop only** to leave every prism on live activity,
-or select a named prism to preview its layout and send tests just there. The
+Open **My prisms → Test signals…** and choose **Send tests to**. Each launch starts
+with **Desktop only**. The tiles simulate each room's settings while the
+prisms follow live activity. **Next slide** steps through a local copy of
+the carousel. **Clear tests** restores the current slide. Fixed layouts stay
+fixed. To send tests over Wi-Fi, select a named prism or **All prisms**. The
 destination also applies to F1–F4. Changing destinations clears simulated
 sessions, alerts, overrides and the test countdown. Renaming a device keeps it
 selected. A disconnected prism receives the current state when it reconnects.
@@ -37,8 +40,8 @@ Room source filters and alert rules apply to test signals as well. Check
 **Prisms → Sources & alerts…** if a selected device stays quiet.
 
 **10 sec test** runs a temporary countdown on the selected destination. It
-leaves the Overview timer settings intact. Starting an Overview timer cancels
-the test countdown. An existing Overview timer disables the test button.
+leaves the Home timer settings intact. Starting a Home timer cancels
+the test countdown. An existing Home timer disables the test button.
 Use **Clear test signals** to return to live activity without dismissing real
 notices. The desktop queue includes tests and live alerts together.
 
@@ -64,12 +67,13 @@ the connection returns.
 Finished replies get 15 seconds in the foreground from arrival. The newest
 reply takes precedence if several arrive close together. After that window an
 unread reply appears as a small green envelope at the upper right of the buddy and
-prism views. The envelope indicates one or more unread replies. Clicking it in either
-companion window opens Alert queue with a badged reply selected. Use the
-same queue to review replies while another notice is on screen.
+prism views. Questions move to the same envelope after 10 minutes by default.
+Each question has its own deadline from arrival. Clicking the envelope opens
+Alert queue with a parked notice selected.
 **F5** acknowledges the foreground notice.
-**Dismiss all** clears pending and badged notices in one click. Live requests
-for input stay visible until resolved in Codex.
+**Dismiss all** clears pending and badged notices in one click. Dismissing a
+question only clears the Desk Buddy notice across rooms. Live approvals
+still require a decision in Codex.
 
 ## Real and simulated inputs
 
@@ -206,7 +210,7 @@ event messages. Activity is held in memory while Desk Buddy runs.
 
 The local Desktop reader watches new structured Codex questions in the
 selected scope. **Input needed** remains queued until the form is answered in
-Codex. Each form clears independently. The reader uses local question-tool
+Codex or dismissed locally. Each form clears independently. The reader uses local question-tool
 and response records and keeps only opaque request IDs and pending status.
 The pilot watches questions opened while it is running. Plain-text questions
 arrive as part of the normal reply. Firmware with live input support shows
@@ -239,8 +243,11 @@ With local Codex activity enabled, Desk Buddy checks the signed-in local Codex
 profile on PATH at startup and every two minutes. Usage applies to the account
 across all watch scopes. The companion warns when any active general Codex
 window has 10% or less remaining. It shows **Codex out of usage** when Codex
-reports a usage block, and it returns to the normal display after a successful
-check shows recovery. Where Codex reports available credits, Desk Buddy can
+reports a usage block. The pet keeps its closed pose until a successful check
+shows recovery. After 15 seconds the carousel resumes, including fixed clock
+and graph layouts. Their footer shows the underlying activity (such as Idle
+or Working). Repeated readings of the same block do not restart the timer.
+Where Codex reports available credits, Desk Buddy can
 show that the included usage has run out while credits are still available.
 The app keeps the current result in memory and sends only the usage state to
 the paired prism. The read uses its own short-lived connection and works
@@ -265,7 +272,7 @@ usage is low. Prism firmware runs the loops locally alongside independent
 alert pulses. Closure and recovery play once per transition and hold their
 final poses. Reduced motion shows the resting or final pose immediately.
 
-**Pet & Display → Quiet hours** schedules steady priority alerts on the prism.
+**Prisms → Shared defaults → Quiet hours** schedules steady priority alerts on the prism.
 Enable the schedule and enter a daily start and end in the PC's local time.
 An overnight range such as 22:00–07:00 works across midnight. Alert labels and
 the queue remain available. The name-alert exception allows its pulse during
@@ -274,7 +281,7 @@ name pulse effect is enabled. A countdown
 armed on the prism receives its pulse policy for the expected finish time, so
 it can still show a steady completion if the PC disconnects.
 
-In **Pet & Display → Layouts, clock & carousel → Layout & idle → After idle delay**, choose
+In **Prisms → Shared defaults → Layouts, clock & carousel → Layout & idle → After idle delay**, choose
 **CPU only**, **GPU only**, **CPU + GPU**, **CPU + pet**, or **GPU + pet**. The
 preview uses the same live history as the prism. Desk Buddy keeps two minutes of
 samples in memory, with gaps for missing readings. The CPU graph uses total CPU
@@ -319,8 +326,7 @@ Claude reply uses the existing Finished queue and stays there until dismissed.
 
 ### Pairing multiple prisms
 
-With Desk Buddy firmware installed on the new prism, open **Overview →
-Prisms → Add prism…**. Connect the new unit over USB, enter a name and select
+With Desk Buddy firmware installed on the new prism, open **Prisms → Add prism…**. Connect the new unit over USB, enter a name and select
 its USB port. Use **Set up Wi‑Fi…** if it has yet to join your network. Choose
 **Pair prism** to verify the display over Wi-Fi and add it to the list.
 
@@ -351,7 +357,7 @@ open **Prisms**, select a room and choose **Sources & alerts…**.
    are independent of graph layouts. Unchecking Timer clears that board's
    countdown when connected. Other rooms and the desktop keep running.
 2. In **Alerts & carousel**, leave **Follow shared alert rules** on to inherit
-   changes from **Pet & Display → Shared alert rules…**. Turn it off to edit
+   changes from **Prisms → Shared defaults → Shared alert rules…**. Turn it off to edit
    a separate copy for this room.
 3. For **Interrupt carousel**, choose **All**, **None** or **Name + calendar**,
    then adjust individual rows. These choices apply when the room uses the
@@ -363,13 +369,17 @@ open **Prisms**, select a room and choose **Sources & alerts…**.
 | Effect | What the room shows |
 | --- | --- |
 | Default | Normal priority and timing, including the existing priority pulse preference. |
-| Keep pulsing | Pulse while the notice is in front. Even a reply stays eligible until cleared. |
-| Pulse twice | Show the notice for about 2.4 seconds, then return to the display or the next notice. An unread reply leaves an envelope. |
+| Keep pulsing | Pulse while the notice is in front. Questions and replies stay eligible until cleared. |
+| Pulse twice | Show the notice for about 2.4 seconds, then return to the display or the next notice. Questions and unread replies leave an envelope. |
 | Steady | Show the notice for its normal duration without pulsing. |
 | Off | Hide this type of notice on this prism, including its envelope. |
 
-Quiet hours still apply to explicit pulse choices. Interruption, usage and
-connection states have carousel checkboxes only. Each room selects the highest
+**Prisms → Shared defaults → Shared alert rules → Time in front** sets
+question time (1–1440 minutes) for the desktop and rooms following shared
+rules. It also sets out-of-usage time (1–600 seconds) for those prisms.
+Rooms with custom rules use their own times under **Sources & alerts → Alerts & carousel**.
+Question timing applies to Default and Steady. Quiet hours still apply to
+explicit pulse choices. Each room selects the highest
 priority remaining notice. Filtering or timing out a notice leaves the desktop
 queue intact. Acknowledging it there clears it across rooms.
 
@@ -380,7 +390,7 @@ the last countdown instructions it received until it reconnects.
 
 ### Display settings by room
 
-New prisms follow **Pet & Display**. In **Prisms**, select a device and open
+New prisms follow **Prisms → Shared defaults**. In **Prisms**, select a device and open
 **Display settings…**. Check the room name in the title and preview Working,
 the idle view or Input needed. The preview stays on the desktop until you save.
 
@@ -393,13 +403,39 @@ the idle view or Input needed. The preview stays on the desktop until you save.
   to resume the shared schedule or the prism's manual level if scheduling is off.
 - Set gentle animation, alert pulses or quiet hours separately. Quiet hours
   use the computer's local time and can allow name pulses.
-  [Diagnostics](#testing-one-prism) can send
+  [Test signals](#testing-one-prism) can send
   a test to just one room.
 
 Choose **Shared** for one option or clear its override checkbox to follow
 future changes. **Use shared settings** resets the whole form. Choose **Save**
 to apply it or **Cancel** to leave the prism unchanged. Saved options follow
 the device when renamed and apply when it reconnects.
+
+### Service pets and outages
+
+Open **Sources → Pets & outages…** and choose **Save**. Codex, Claude Code,
+ComfyUI, Google Calendar, name alerts and the timer can each use the shared
+pet, Diogenes or Original robot. Each prism picks its pet after applying
+room filters and alert priority. When a reply moves to the envelope, the
+current activity or idle pet returns. Symbol artwork and the little pet on
+clocks and graphs follow the same choice. LM Studio reports availability only.
+
+| If unavailable | Behavior | Default for |
+| --- | --- | --- |
+| Silent | Keep monitoring and show health only in Sources. | ComfyUI |
+| Corner badge | Keep the current screen and add a small amber label. | LM Studio |
+| Brief notice | Allow a full notice for the first five seconds of an outage, then keep the badge until recovery. | Internet, Codex |
+| Stay visible | Keep the full notice while idle until the service returns. | Optional |
+
+Active work, running timers and foreground alerts take precedence. A room
+that blocks connection interruptions in its carousel gets at most a badge.
+A muted source sends neither. Badges use NET for internet, CX for Codex,
+CUI for ComfyUI and LM for LM Studio. A plus sign means other services are
+also down. Badges alone do not wake a blank display or pause a carousel.
+
+Update each prism to V13 firmware for the badges and temporary character
+and symbol changes. Older firmware keeps its shared status artwork. Silent
+mode and the time limit on full notices work with earlier firmware.
 
 ### Connection indicators
 
@@ -411,9 +447,9 @@ active Codex watcher's account-status request fails. A successful request clears
 that state, even if no usage figures are available. This check measures the
 account connection and can lag a momentary interruption in an individual turn.
 
-The built-in icons work with every pet and in both display modes. Foreground
-alerts retain their artwork, and the desktop keeps the connection label visible
-under an alert. A timer and unread counts remain active through connection loss.
+ComfyUI uses a crossed-out group of nodes and LM Studio uses stacked layers.
+The built-in icons work with every pet in both display modes. Loss of the
+prism's own link to the desktop remains a separate firmware indication.
 Use **Cycle connection test** to step through the internet and Codex icons, then
 return to live status. **Clear test signals** also ends the simulation.
 
@@ -426,7 +462,8 @@ disable it. The Sources row will show **Off**. The setting persists.
 
 Desk Buddy reads the loopback queue every three seconds and keeps only the
 running and pending counts. With compatible firmware, the prism displays
-**COMFYUI WORKING**, **COMFYUI QUEUED**, or **COMFYUI OFFLINE**. The upper-left
+**COMFYUI WORKING** or **COMFYUI QUEUED**. With **Silent** selected, closing
+ComfyUI clears its activity and reopening it resumes monitoring automatically. The upper-left
 **Q** badge counts queued jobs separately from alerts and clears when the
 queue empties or the server goes offline. Foreground alerts keep their
 priority, and live Codex work and running timers take priority over ComfyUI.
@@ -442,7 +479,7 @@ Desk Buddy checks the local model list every five seconds and discards the
 response after checking its format. An empty list counts as Online.
 **Access restricted** means the endpoint requires authorization. Desk Buddy
 sends no credentials. If the endpoint goes offline, Sources shows its status
-and an otherwise idle prism shows **SERVICE OFFLINE**. Codex work, timers,
+and the default indicator is an **LM** badge. Codex work, timers,
 ComfyUI jobs, and foreground alerts keep their display priority.
 This check measures server availability. Bionic run activity is a future integration.
 
@@ -466,13 +503,13 @@ both together without running a workload.
 
 ## Windows tray
 
-Choose **View → Hide main window to tray** to keep the timer, prism connection
+Choose **Settings → Hide main window to tray** to keep the timer, prism connection
 and any active listening sessions running in the background. An open floating
 view stays available. Select the Desk Buddy icon in the Windows notification
 area or choose **Open Desk Buddy** from its menu to restore the main window.
 Choose **Quit Desk Buddy** to save state and exit.
 
-Enable **View → Start at Windows sign-in** to launch Desk Buddy in the tray
+Enable **Settings → Start at Windows sign-in** to launch Desk Buddy in the tray
 when you sign in. The option starts off and applies to your Windows account.
 Uncheck it in the same menu to remove the sign-in entry. Use the tray icon to
 open the companion after sign-in. If Windows cannot show the tray icon,
@@ -527,7 +564,7 @@ The override is scoped to the launch environment.
 ## Wireless prism firmware updates
 
 Install the update-capable prism firmware over USB once. With the prism paired
-and its data cable connected, open **Overview → Prisms → Prism firmware…**, enter the USB
+and its data cable connected, open **Prisms → Prism firmware…**, enter the USB
 port, and click **Enable over USB**. The app saves a separate per-prism update
 key beside its local settings.
 
@@ -539,13 +576,13 @@ See the [firmware build instructions](../firmware/prism_test/README.md#build-and
 
 ## Hardware direction
 
-Open **Pet & Display → Layouts, clock & carousel…** to pick a clock placement.
+Open **Prisms → Shared defaults → Layouts, clock & carousel…** to pick a clock placement.
 **After idle delay** keeps the existing idle clock behavior. **Clock as main view**
 shows the selected digital or analog face during ordinary activity. **Clock over
 status icon** follows the clock type in **Symbol** view. Digital time appears in the
 upper left with an optional transparent background. Analog hands and dial markings
 sit over the center of the icon at about 42% icon brightness. The footer and badges
-retain their usual colors. Select **Original robot** or **Diogenes** in Pet & Display
+retain their usual colors. Select **Original robot** or **Diogenes** in Prisms → Shared defaults
 to switch the prism's character and symbol pack. Both placements yield to foreground
 alerts and return when the alert clears. The digital overlay moves below a ComfyUI
 queue count when needed. Try Working, Idle and Input needed in the settings preview.
@@ -593,7 +630,7 @@ The smoke check renders both windows using temporary state and exits. It does no
 
 Automated checks cover timer pause/resume, overdue recovery, count-up, persistence, stale/duplicate simulated turn events, two-session independence, alert ordering, acknowledgement isolation, invalid durations and saved-state validation. Windows UI checks covered the main layout at 250% display scaling, a real ten-second countdown, overlapping name/input/timer alerts, acknowledgement from both windows, and F1 from the floating view.
 
-The main window switches to one column at narrow widths. Use the top navigation for Overview, Alerts, Display, and Sources. Select **Prism** on Overview for device controls, or **View → Diagnostics** for test signals. **F11** maximizes or restores either companion window. The main and floating windows, brightness schedule and USB setup can scroll with the mouse wheel, scrollbar clicks, or **Page Up/Down**. **Tab** and **Shift+Tab** scroll focused controls into view. On Windows, **Alt+Space** opens the system menu for keyboard window movement and sizing.
+The main window switches to one column at narrow widths. Press **Ctrl+1**, **Ctrl+2** or **Ctrl+3** to open Home, Prisms or Sources. **Alt+V** opens Settings. **F11** maximizes or restores either companion window. The main and floating windows, brightness schedule and USB setup can scroll with the mouse wheel, scrollbar clicks, or **Page Up/Down**. **Tab** and **Shift+Tab** scroll focused controls into view. On Windows, **Alt+Space** opens the system menu for keyboard window movement and sizing.
 
 A live Windows check produced one timer alert after sleeping past the deadline.
 The same round verified prism power-cycle reconnect with the latest state,

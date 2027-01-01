@@ -69,7 +69,7 @@ On this PC the project's isolated Arduino configuration is at
 The display configuration is adapted from the MIT-licensed
 [joebentham/desk-buddy](https://github.com/joebentham/desk-buddy).
 
-After the first USB install, enable wireless updates from **Overview → Prisms → Prism firmware…** while the paired prism is still on USB. Use the compiled application
+After the first USB install, enable wireless updates from **Prisms → Prism firmware…** while the paired prism is still on USB. Use the compiled application
 `prism_test.ino.bin` for Wi-Fi updates. The updater uses its own secret enrolled
 over USB, authenticates each install with a fresh challenge, and verifies the
 image before selecting the inactive application slot for the next boot.
@@ -159,7 +159,7 @@ window checks for the Desk Buddy firmware reply before sending Wi-Fi details.
 An uninterrupted stream from the factory demo now ends the attempt and
 releases the port. Close Arduino Serial Monitor before using the same port.
 
-In the desktop app, open **Overview → Prisms → Add prism…**, name the prism,
+In the desktop app, open **Prisms → Add prism…**, name the prism,
 and select its USB port. Use **Set up Wi‑Fi…** if needed, then pair from the
 same window. The connection is checked on the local network before the new
 prism joins the list. Existing pairings from `pair_prism.py` are reused.
@@ -238,6 +238,13 @@ time and completion while the desktop is unreachable.
 count to the V11 snapshot. The cyan **Q** badge in the upper left shows queued
 jobs independently of pending alerts. USB `QUEUEDRAW?` reports the count the
 display drew. The count uses 100 as the `99+` sentinel.
+
+`CAPS SOURCE` → `OK V13` adds `LM STUDIO OFFLINE` and one decimal field after
+the V12 queue count. Bits 0–3 indicate internet, Codex, ComfyUI and LM Studio
+outage badges respectively. Bits 4–5 select the temporary pet (0 shared,
+1 robot, 2 Diogenes). Values outside 0–47 are rejected. These choices clear
+on link timeout or an older snapshot and do not write to preferences.
+USB `SOURCE?` reports the flags and whether robot status art is selected.
 
 `CAPS LOAD` → `OK V10` adds the CPU and GPU lights. V10 appends one digit to the
 V9 snapshot. Bits 1, 2 and 4 represent total CPU, one logical processor, and

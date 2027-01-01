@@ -115,6 +115,10 @@ class ScrollPane(ttk.Frame):
             ancestor = ancestor.master
         if ancestor is None:
             return
+        # Alerts and timer controls can change size just before focus moves.
+        self.update_idletasks()
+        if not widget.winfo_viewable():
+            return
         box = self.canvas.bbox(self.item)
         if not box:
             return
@@ -125,5 +129,5 @@ class ScrollPane(ttk.Frame):
             (y, widget.winfo_height(), self.canvas.winfo_height(), box[3], self.canvas.canvasy, self.canvas.yview_moveto),
         ):
             if start < 0 or start + size > viewport:
-                offset = start if start < 0 or size > viewport else start + size - viewport
+                offset = start - 3 if start < 0 or size > viewport else start + size - viewport + 3
                 move((position(0) + offset) / max(1, extent))

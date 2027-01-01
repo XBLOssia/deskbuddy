@@ -72,6 +72,11 @@ uint8_t scheduledLevel = 100;
 String scheduledSlot;
 bool symbolView = false;
 bool robotPet = false;
+// V13 service choices are transient. Only SYMBOLS changes the saved default.
+uint8_t serviceFlags = 0;
+bool useRobot() {
+  return (serviceFlags & 48) ? bool(serviceFlags & 16) : robotPet;
+}
 bool usageAnimation = false;
 uint32_t usageStarted = 0;
 uint8_t usageFrame = USAGE_FRAME_COUNT - 1;
@@ -177,7 +182,7 @@ bool isUsageState(const String &value) {
 
 bool isConnectionState(const String &value) {
   return value == "NO INTERNET" || value == "CODEX OFFLINE" || value == "SERVICE OFFLINE" ||
-         value == "COMFYUI OFFLINE" || value == "OFFLINE";
+         value == "COMFYUI OFFLINE" || value == "LM STUDIO OFFLINE" || value == "OFFLINE";
 }
 
 bool showLocalCompletion() {
@@ -395,7 +400,20 @@ void drawReplyBadge(lgfx::LGFXBase &target, int x = 212) {
   }
 }
 
+void drawServiceBadge(lgfx::LGFXBase &target) {
+  const uint8_t mask = serviceFlags & 15;
+  if (!mask) return;
+  const char *name = mask & 1 ? "NET" : mask & 2 ? "CX" : mask & 4 ? "CUI" : "LM";
+  const int x = queuedJobs ? 63 : 4;
+  target.fillRoundRect(x, 4, 43, 24, 5, 0x4143);
+  target.setTextDatum(middle_center);
+  target.setTextColor(TFT_ORANGE, 0x4143);
+  target.drawString(name, x+19, 16, 2);
+  if (mask & (mask-1)) target.drawString("+", x+37, 16, 1);
+}
+
 void drawQueuedJobs(lgfx::LGFXBase &target) {
+  drawServiceBadge(target);
   drawnQueuedJobs = 0;
   if (!queuedJobs) return;
   target.fillRect(4, 4, 55, 26, TFT_BLACK);
@@ -479,11 +497,11 @@ void drawUsageFrame() {
   const uint8_t frame = usageArtworkFrame();
   drawnUsageArt = UINT8_MAX;
   if (symbolView) {
-    const ArtworkFrame &image = usage_symbols[robotPet][art][frame];
+    const ArtworkFrame &image = usage_symbols[useRobot()][art][frame];
     if (display.drawPng(image.data, image.size, 16, 0, 0, 0, 0, 0, 4)) drawnUsageArt = art;
     return;
   }
-  if (robotPet) {
+  if (useRobot()) {
     const int step = isUsageRecovery(state) && !frame ? -1 : frame * 5 / (USAGE_FRAME_COUNT - 1);
     if (statusSprite.getBuffer() || statusSprite.createSprite(240, 208)) {
       statusSprite.fillSprite(TFT_BLACK);
@@ -536,10 +554,10 @@ bool drawStatusArtwork(lgfx::LGFXBase &target, const String &shown, StatusRole r
   const bool working = role == WORKING_ART;
   if (symbolView) {
     const uint8_t row = low ? LOW_SYMBOL_MOTION + working : uint8_t(role);
-    const ArtworkFrame &tile = symbol_tiles[robotPet][row][frame];
+    const ArtworkFrame &tile = symbol_tiles[useRobot()][row][frame];
     if (!target.drawPng(tile.data, tile.size, 16, 0, 0, 0, 0, 0, 4)) return false;
     if (low) drawnLowArtwork = working ? "SYMBOL WORKING" : "SYMBOL IDLE";
-  } else if (robotPet) {
+  } else if (useRobot()) {
     drawRobot(target, role, frame ? status_loops[role].y : 0, low, -1);
     if (low) drawnLowArtwork = working ? "CHARACTER WORKING" : "CHARACTER IDLE";
   } else {
@@ -562,7 +580,7 @@ bool drawStatusLoop(const String &shown, StatusRole role, uint8_t frame) {
   statusSprite.fillSprite(TFT_BLACK);
   if (!drawStatusArtwork(statusSprite, shown, role, frame)) return false;
   if (showOverlay()) {
-    idleClock.drawOverlay(statusSprite, 17, queuedJobs ? 34 : 19);
+    idleClock.drawOverlay(statusSprite, 17, (queuedJobs || (serviceFlags & 15)) ? 34 : 19);
     overlayTick = idleClock.tick();
   }
   drawReplyBadge(statusSprite);
@@ -589,6 +607,30 @@ void drawPet() {
   if (isConnectionState(shown)) {
     if (shown == "NO INTERNET" || shown == "OFFLINE") {
       if (display.drawPng(connection_network, sizeof(connection_network), 16, 0)) drawnConnectionIcon = "NETWORK";
+    } else if (shown == "COMFYUI OFFLINE" || shown == "LM STUDIO OFFLINE") {
+      bool nodes = shown == "COMFYUI OFFLINE";
+      drawnConnectionIcon = nodes ? "COMFYUI" : "STUDIO";
+      for (int i = -4; i <= 4; ++i) {
+        if (nodes) {
+          display.drawLine(70, 58+i, 170, 58+i, TFT_WHITE);
+          display.drawLine(70+i, 58, 120+i, 150, TFT_WHITE);
+          display.drawLine(170+i, 58, 120+i, 150, TFT_WHITE);
+        } else {
+          for (int y = 40+i; y < 135; y += 35) {
+            display.drawLine(56, y+26, 120, y+52, TFT_WHITE);
+            display.drawLine(184, y+26, 120, y+52, TFT_WHITE);
+          }
+          display.drawLine(56, 66+i, 120, 40+i, TFT_WHITE);
+          display.drawLine(184, 66+i, 120, 40+i, TFT_WHITE);
+        }
+      }
+      if (nodes) {
+        display.fillCircle(70,58,16,TFT_WHITE);
+        display.fillCircle(170,58,16,TFT_WHITE);
+        display.fillCircle(120,150,16,TFT_WHITE);
+      }
+      for (int i = -15; i <= 15; ++i) display.drawLine(68+i,46,172+i,162,TFT_BLACK);
+      for (int i = -7; i <= 7; ++i) display.drawLine(68+i,46,172+i,162,TFT_ORANGE);
     } else {
       if (display.drawPng(connection_service, sizeof(connection_service), 16, 0)) drawnConnectionIcon = "SERVICE";
     }
@@ -603,7 +645,7 @@ void drawPet() {
     }
     if (drawStatusArtwork(display, shown, role, 0)) drawnStatusFrame = 0;
     if (showOverlay()) {
-      idleClock.drawOverlay(display, 17, queuedJobs ? 34 : 19);
+      idleClock.drawOverlay(display, 17, (queuedJobs || (serviceFlags & 15)) ? 34 : 19);
       overlayTick = idleClock.tick();
     }
   }
@@ -692,6 +734,8 @@ void handleCommand(const String& line) {
     Serial.println("OK " + String(parkedReplies));
   } else if (line == "QUEUEDRAW?") {
     Serial.println("OK " + String(drawnQueuedJobs));
+  } else if (line == "SOURCE?") {
+    Serial.printf("OK %u %u\n", serviceFlags, useRobot());
   } else if (line == "CLOCK?") {
     Serial.printf("OK %u %u %u %u %u %lld\n", clockShown, clockOffline, idleClock.analog(),
                   idleClock.aperture(), idleClock.drawnFrame(), (long long)idleClock.timeNow());
@@ -990,6 +1034,9 @@ void loop() {
       if (paired && incoming.substring(tab + 1) == "CAPS LOOP") {
         client.println("OK V11"); client.stop(); incoming = ""; break;
       }
+      if (paired && incoming.substring(tab + 1) == "CAPS SOURCE") {
+        client.println("OK V13"); client.stop(); incoming = ""; break;
+      }
       if (paired && incoming.substring(tab + 1) == "CAPS COMFY") {
         client.println("OK V12"); client.stop(); incoming = ""; break;
       }
@@ -1000,7 +1047,8 @@ void loop() {
       String next = incoming.substring(t2 + 1, t3), nextPhase = incoming.substring(t3 + 1, t4);
       String version = incoming.substring(tab + 1, t2);
       String secondsText = incoming.substring(t4 + 1, t5);
-      const bool comfyProtocol = version == "V12";
+      const bool serviceProtocol = version == "V13";
+      const bool comfyProtocol = version == "V12" || serviceProtocol;
       bool loopProtocol = version == "V11" || comfyProtocol;
       bool loadProtocol = version == "V10" || loopProtocol;
       bool localProtocol = version == "V9" || loadProtocol;
@@ -1020,7 +1068,12 @@ void loop() {
       int t17 = !loadProtocol || t16 < 0 ? -1 : incoming.indexOf('\t', t16 + 1);
       const int t18 = !loopProtocol || t17 < 0 ? -1 : incoming.indexOf('\t', t17 + 1);
       const int t19 = !comfyProtocol || t18 < 0 ? -1 : incoming.indexOf('\t', t18 + 1);
-      const String queueText = comfyProtocol && t19 > t18 ? incoming.substring(t19 + 1) : "0";
+      const int t20 = !serviceProtocol || t19 < 0 ? -1 : incoming.indexOf('\t', t19 + 1);
+      const String serviceText = serviceProtocol && t20 > t19 ? incoming.substring(t20 + 1) : "0";
+      const bool validService = !serviceProtocol || (t20 > t19 && digitsOnly(serviceText) &&
+                                serviceText.length() <= 2 && serviceText.toInt() < 48);
+      const String queueText = comfyProtocol && t19 > t18 ?
+        (serviceProtocol ? incoming.substring(t19 + 1, t20) : incoming.substring(t19 + 1)) : "0";
       const bool validQueue = !comfyProtocol || (t19 > t18 && digitsOnly(queueText) &&
                                                 queueText.length() <= 3 && queueText.toInt() <= 100);
       const String loopText = loopProtocol && t18 > t17 ?
@@ -1072,6 +1125,7 @@ void loop() {
                      next == "CLAUDE WORKING" || next == "CLAUDE READY" || next == "CLAUDE INTERRUPTED" ||
                      (countProtocol && (isUsageState(next) || (next != "OFFLINE" && isConnectionState(next)))) ||
                      (comfyProtocol && (next == "COMFYUI WORKING" || next == "COMFYUI QUEUED"));
+      if (!serviceProtocol && next == "LM STUDIO OFFLINE") allowed = false;
       if (!comfyProtocol && next == "COMFYUI OFFLINE") allowed = false;
       bool validPhase = nextPhase == "N" || nextPhase == "RD" || nextPhase == "RU" ||
                         nextPhase == "PD" || nextPhase == "PU" || nextPhase == "F";
@@ -1084,7 +1138,7 @@ void loop() {
       if (paired && t2 > tab && t3 > t2 && t4 > t3 && t5 > t4 &&
           (version == "V2" || (version == "V3" && t6 > t5 && t7 > t6 && t8 < 0) ||
            (withView && t6 > t5 && t7 > t6 && t8 > t7 && validExtension)) &&
-          allowed && validPhase && validCountdown && validLoad && validLoop && validQueue &&
+          allowed && validPhase && validCountdown && validLoad && validLoop && validQueue && validService &&
           digitsOnly(secondsText) && digitsOnly(fractionText) &&
           secondsText.toInt() <= 3599999 && fractionText.toInt() <= 1000) {
         if (version == "V3" && !setScheduledBrightness(incoming.substring(t6 + 1, t7), incoming.substring(t7 + 1))) {
@@ -1128,6 +1182,8 @@ void loop() {
         int nextFraction = fractionText.toInt();
         unsigned int nextPending = countText.toInt(), nextReplies = replyText.toInt();
         uint16_t nextIdleMinutes = sleepText.toInt();
+        bool sourceChanged = serviceFlags != serviceText.toInt();
+        serviceFlags = serviceText.toInt();
         bool badgeChanged = bool(parkedReplies) != bool(nextReplies);
         bool foregroundCountChanged = nextPending-nextReplies != pendingAlerts-parkedReplies;
         uint8_t nextLoadFlags = loadText.toInt();
@@ -1155,9 +1211,9 @@ void loop() {
         const bool localVisibilityChanged = localWasVisible != showLocalCompletion();
         const bool loopChanged = statusLoop != (loopText == "1");
         statusLoop = loopText == "1";
-        if (clockShown && (badgeChanged || defaultGraphShown || idleClock.placement == IdleClock::Main)) idleClock.redraw();
+        if (clockShown && (sourceChanged || badgeChanged || defaultGraphShown || idleClock.placement == IdleClock::Main)) idleClock.redraw();
         if (changed || viewChanged || loopChanged || localVisibilityChanged) statusLoopStarted = lastMessage;
-        if (changed || viewChanged || usageMotionChanged || loopChanged || loadChanged || queueChanged ||
+        if (sourceChanged || changed || viewChanged || usageMotionChanged || loopChanged || loadChanged || queueChanged ||
             (badgeChanged && !parkedReplies) || localVisibilityChanged) {
           if (!clockShown || !(showIdleGraph(lastMessage) || showDefaultGraph(lastMessage) ||
                                showIdleClock(lastMessage))) drawPet();
@@ -1182,6 +1238,8 @@ void loop() {
     clockOffline = !graphOffline && (showIdleClock(millis()) ||
                    (countdown.installed() && idleClock.placement == IdleClock::Main));
     state = "OFFLINE";
+    serviceFlags = 0;
+    idleClock.redraw();
     alertPulses = false;
     usageAnimation = false;
     pendingAlerts = 0;
@@ -1216,7 +1274,7 @@ void loop() {
     if (nextFrame != usageFrame) {
       usageFrame = nextFrame;
       drawUsageFrame();
-      if (symbolView || robotPet) drawReplyBadge(display);
+      if (symbolView || useRobot()) drawReplyBadge(display);
       drawQueuedJobs(display);
       drawLoadBadges(display);
     }
@@ -1230,6 +1288,7 @@ void loop() {
       defaultGraphShown = graphShown && defaultGraph;
     }
     if (graphShown && updated) {
+      drawServiceBadge(display);
       drawReplyBadge(display, 108);
       if (defaultGraphShown) {
         display.fillRect(0,224,240,16,TFT_BLACK);
@@ -1257,7 +1316,10 @@ void loop() {
     graphShown = false;
     defaultGraphShown = false;
     if (drivenBrightness) clockShown = idleClock.draw(clockOffline, statusLoop, updated);
-    if (clockShown && updated) drawReplyBadge(display);
+    if (clockShown && updated) {
+      drawReplyBadge(display);
+      if (idleClock.placement != IdleClock::Main) drawServiceBadge(display);
+    }
     if (clockShown && updated && idleClock.placement == IdleClock::Main) {
       drawQueuedJobs(display);
       drawLoadBadges(display);

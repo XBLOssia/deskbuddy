@@ -9,7 +9,7 @@ import threading
 import time
 from pathlib import Path
 
-from .connectivity import COMFYUI_OFFLINE, CONNECTION_STATES, SERVICE_OFFLINE
+from .connectivity import COMFYUI_OFFLINE, CONNECTION_STATES, SERVICE_OFFLINE, STUDIO_OFFLINE
 from .idle_graphs import GRAPH_MAX_BYTES, GRAPH_MODES
 from .model import MAX_IDLE_SLEEP_MINUTES, elapsed_time
 from .quiet_hours import QuietHours
@@ -45,8 +45,8 @@ def display_state(model, attention=None):
         if current.kind == "calendar":
             return "CALENDAR TEST" if current.simulated else "CALENDAR EVENT"
         return {"reply": "REPLY TEST", "timer": "TIMER DONE"}[current.kind]
-    working, waiting, _ = model.counts()
-    if waiting:
+    working = model.counts()[0]
+    if model.waiting_test_approval():
         return "INPUT TEST"
     if model.connection_issue:
         return model.connection_issue.prism_label
@@ -82,7 +82,7 @@ def display_snapshot(model, started, attention=None, now=None, *, timer_value=No
     attention = attention or model.attention(now)
     state = display_state(model, attention)
     pending = min(len(attention.pending), MAX_PENDING_ALERTS)
-    parked = min(len(attention.parked_replies), MAX_PENDING_ALERTS)
+    parked = min(len(attention.parked), MAX_PENDING_ALERTS)
     timer = model.timer
     if not started:
         return (state, 'N', 0, 0, pending, parked)
@@ -121,6 +121,8 @@ class PrismLink:
         self.load_flags = 0
         self.load_supported = None
         self.queued_jobs = 0
+        self.service_flags = 0
+        self.service_supported = None
         self.comfyui_supported = None
         self.armed_countdown = None
         self.finished_countdown = None
@@ -167,7 +169,9 @@ class PrismLink:
         self.thread.start()
 
     def set_snapshot(self, snapshot, *, countdown=None, load_flags=0, queued_jobs=0,
-                     effects=("default", "default"), alternate_brief=False):
+                     effects=("default", "default"), alternate_brief=False, service_flags=0):
+        if type(service_flags) is not int or not 0 <= service_flags < 48:
+            return
         if snapshot[0] not in STATES or type(load_flags) is not int or not 0 <= load_flags <= LOAD_MASK:
             return
         if type(queued_jobs) is not int or not 0 <= queued_jobs <= MAX_QUEUED_JOBS:
@@ -178,7 +182,7 @@ class PrismLink:
         with self.lock:
             changed = (snapshot != self.snapshot or countdown != self.countdown or
                        load_flags != self.load_flags or queued_jobs != self.queued_jobs or effects != self.effects
-                       or alternate_brief != self.alternate_brief)
+                       or alternate_brief != self.alternate_brief or service_flags != self.service_flags)
             if changed:
                 self.effects = effects
                 self.alternate_brief = alternate_brief
@@ -186,6 +190,7 @@ class PrismLink:
                 self.countdown = countdown
                 self.load_flags = load_flags
                 self.queued_jobs = queued_jobs
+                self.service_flags = service_flags
         if changed:
             self.wake.set()
 
@@ -424,6 +429,7 @@ class PrismLink:
                     countdown, armed = self.countdown, self.armed_countdown
                     load_flags = self.load_flags
                     queued_jobs = self.queued_jobs
+                    service_flags = self.service_flags
                     idle_clock = self.clock_config
                     idle_graph, default_graph = self.graph_config
                 if self.flash_supported is None and (effect in ("twice", "repeat") or timer_effect in ("twice", "hold")):
@@ -446,6 +452,16 @@ class PrismLink:
                     if pack == "robot" and self.symbols_supported and self.robot_supported is not True:
                         self.robot_supported = self.exchange(f"{self.key}\tCAPS ROBOT\n") == b"OK ROBOT"
                     sent_style, refresh_style = style, time.monotonic()+30
+                if (service_flags or state == STUDIO_OFFLINE) and self.service_supported is None:
+                    cap = self.exchange(f"{self.key}\tCAPS SOURCE\n") if supports_count else b"ERR"
+                    if cap not in (b"OK V13", b"ERR"):
+                        raise OSError("Unexpected prism service capability response.")
+                    self.service_supported = cap == b"OK V13"
+                    if self.service_supported:
+                        self.comfyui_supported = self.status_loop_supported = self.load_supported = True
+                        self.countdown_supported = self.idle_sleep_supported = supports_badge = supports_sleep = True
+                if not self.service_supported and state == STUDIO_OFFLINE:
+                    state = SERVICE_OFFLINE
                 if queued_jobs or state in COMFYUI_STATES:
                     if self.comfyui_supported is None:
                         cap = self.exchange(f"{self.key}\tCAPS COMFY\n") if supports_count else b"ERR"
@@ -582,7 +598,7 @@ class PrismLink:
                 if supports_count or pulses or display_mode is not None:
                     level, slot = schedule if schedule is not None else ('N', 'none')
                     mode = display_mode or 'keep'
-                    version = ('V12' if self.comfyui_supported else 'V11' if self.status_loop_supported
+                    version = ('V13' if self.service_supported else 'V12' if self.comfyui_supported else 'V11' if self.status_loop_supported
                                else 'V10' if self.load_supported else 'V9' if self.countdown_supported
                                else 'V8' if supports_sleep else 'V7' if supports_badge
                                else 'V6' if supports_count else 'V5' if pulses else 'V4')
@@ -621,6 +637,8 @@ class PrismLink:
                         fields += f"\t{int(motion_enabled)}"
                     if self.comfyui_supported:
                         fields += f"\t{queued_jobs}"
+                    if self.service_supported:
+                        fields += f"\t{service_flags}"
                 elif schedule is None:
                     version, fields = 'V2', ''
                 else:
@@ -646,6 +664,7 @@ class PrismLink:
                     self.sync_idle_graph(default_graph, main=True)
             except OSError:
                 sent_style = None
+                self.service_supported = None
                 self.flash_supported = None
                 self.symbols_supported = None
                 self.robot_supported = None

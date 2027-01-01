@@ -55,7 +55,7 @@ class DesktopQuestionTest(unittest.TestCase):
             check(result("first") + question("second", tool="functions.request_user_input_async") + result("second"),
                   [("QuestionOpened", "first"), ("QuestionOpened", "second")], "INPUT NEEDED", 2)
             self.assertEqual(model.status(), "Input needed")
-            self.assertFalse(model.acknowledge(model.attention().foreground.key))
+            self.assertTrue(model.attention().foreground.dismissible)
             self.assertEqual(model.counts(), (0, 2, 0))
             check(answer("first", 0) + answer("first", 0) + answer("first", 1, role="assistant"),
                   [], "INPUT NEEDED", 2)
@@ -64,6 +64,22 @@ class DesktopQuestionTest(unittest.TestCase):
             check(answer("first", 1), [("QuestionResolved", "first")], "INPUT NEEDED", 1)
             check(answer("second", 0), [("QuestionResolved", "second")], "IDLE", 0)
             self.assertEqual(model.counts(), (0, 0, 0))
+
+    def test_dismiss_question_locally_ignores_replay_and_preserves_next_call(self):
+        model = Model()
+        model.codex_event("UserPromptSubmit", "watched", "turn")
+        model.codex_event("QuestionOpened", "watched", "first")
+        self.assertTrue(model.acknowledge(model.attention().foreground.key))
+        self.assertFalse(model.codex_event("QuestionOpened", "watched", "first"))
+        self.assertEqual(display_snapshot(model, False), ("CODEX WORKING", "N", 0, 0, 0, 0))
+        self.assertTrue(model.codex_event("QuestionOpened", "watched", "second"))
+        model.codex_event("QuestionResolved", "watched", "first")
+        self.assertFalse(model.dismissed_questions)
+        self.assertEqual(model.attention().foreground.key, "codex:watched:question:second")
+        self.assertTrue(model.dismiss_all())
+        self.assertFalse(model.codex_event("QuestionOpened", "watched", "second"))
+        model.codex_event("SessionEnd", "watched", None)
+        self.assertFalse(model.dismissed_questions)
 
     def test_blocking_question_clears_on_result_or_ended_turn(self):
         with TemporaryDirectory() as directory:

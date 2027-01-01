@@ -10,7 +10,7 @@ from deskbuddy.carousel import CarouselOptions, CarouselRotation
 from deskbuddy.codex_usage import UsageReading
 from deskbuddy.comfyui import QueueReport
 from deskbuddy.connectivity import ConnectionIssue
-from deskbuddy.diagnostics import Feed, ServiceHealth
+from deskbuddy.diagnostics import Feed
 from deskbuddy.model import Model
 from deskbuddy.prism import PrismLink
 from deskbuddy.prism_devices import PrismDevices
@@ -62,10 +62,10 @@ class RoutingTest(unittest.TestCase):
     def test_room_rechecks_service_availability_after_filtering_work(self):
         self.model.codex_event("UserPromptSubmit", "a", "1")
         self.model.comfyui = QueueReport(False)
-        self.model.service_health = ServiceHealth(True, True, "Offline")
+        self.model.service_health = (("comfyui", "stay"), ("studio", "stay"))
         self.assertEqual(self.output().feed.snapshot[0], "CODEX WORKING")
         self.assertEqual(self.output(("codex",)).feed.snapshot[0], "COMFYUI OFFLINE")
-        self.assertEqual(self.output(("codex", "comfyui")).feed.snapshot[0], "SERVICE OFFLINE")
+        self.assertEqual(self.output(("codex", "comfyui")).feed.snapshot[0], "LM STUDIO OFFLINE")
         self.assertEqual(self.output(("codex", "comfyui", "studio")).feed.snapshot[0], "IDLE")
 
     def test_successive_notices_with_same_label_start_separate_pulses(self):
@@ -89,6 +89,39 @@ class RoutingTest(unittest.TestCase):
         self.model.codex_event("ApprovalResolved", "b", "task")
         self.assertEqual(self.output().feed.snapshot[0], "IDLE")
         self.assertEqual(self.output(rules=AlertRules()).feed.snapshot[0], "INPUT NEEDED")
+
+    def test_question_timeouts_are_per_call_and_per_room(self):
+        self.model.codex_event("QuestionOpened", "a", "old")
+        self.now += 599
+        self.assertEqual(self.model.status(), "Input needed")
+        self.assertEqual(self.output().feed.snapshot[0], "INPUT NEEDED")
+        self.assertEqual(self.output(rules=AlertRules(question_minutes=1)).feed.snapshot,
+                         ("IDLE", "N", 0, 0, 1, 1))
+        self.now += 1
+        self.assertIsNone(self.model.attention().foreground)
+        self.assertEqual(self.model.mood(), "idle")
+        self.assertEqual(self.model.counts(), (0, 1, 0))
+        self.assertEqual(self.output().feed.snapshot, ("IDLE", "N", 0, 0, 1, 1))
+        self.assertEqual(self.output(rules=AlertRules(effects=(("question", "repeat"),))).feed.snapshot[0],
+                         "INPUT NEEDED")
+        self.model.codex_event("QuestionOpened", "a", "fresh")
+        self.assertEqual(self.output().attention.foreground.key, "codex:a:question:fresh")
+        self.model.codex_event("QuestionResolved", "a", "old")
+        self.assertEqual(self.output().feed.snapshot[4:], (1, 0))
+        self.model.codex_event("UserPromptSubmit", "b", "turn")
+        self.now += 600
+        self.assertEqual(self.output().feed.snapshot, ("CODEX WORKING", "N", 0, 0, 1, 1))
+        self.model.codex_event("QuestionResolved", "a", "fresh")
+        self.assertEqual(self.output().feed.snapshot[4:], (0, 0))
+
+    def test_simulated_question_parks_without_resolving_the_test(self):
+        self.model.update_session("Test", "Test", 1, "question")
+        self.now += 601
+        self.assertEqual(self.output().feed.snapshot, ("IDLE", "N", 0, 0, 1, 1))
+        self.assertTrue(self.model.dismiss_all())
+        self.assertEqual(self.output().feed.snapshot[0], "IDLE")
+        self.assertTrue(self.model.resolve_test_input("Test"))
+        self.assertEqual(self.output().feed.snapshot[0], "WORKING TEST")
 
     def test_twice_begins_on_first_foreground_and_rearms_on_new_notice(self):
         self.model.heard_name()
@@ -143,7 +176,12 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(self.output(("codex", "studio")).feed.snapshot[0], "CLAUDE INTERRUPTED")
 
     def test_saved_rules_and_legacy_defaults(self):
-        rules = AlertRules(("calendar",), (("reply", "twice"),))
+        self.assertEqual(AlertRules.restore({"blocked": [], "effects": []}), AlertRules())
+        for key, bad in (("usage_seconds", 601), ("usage_seconds", 0), ("question_minutes", False),
+                         ("question_minutes", 1441), ("question_minutes", 1.5)):
+            with self.assertRaises(ValueError):
+                AlertRules.restore({key: bad})
+        rules = AlertRules(("calendar",), (("reply", "twice"),), 5, 60)
         self.model.alert_rules = rules
         data = json.loads(json.dumps(self.model.snapshot()))
         self.assertEqual(Model.restore(data).alert_rules, rules)

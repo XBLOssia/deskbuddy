@@ -26,7 +26,7 @@ def open_prism_settings(parent, target, model, view, save, make_preview, draw_sa
     preview = ttk.Frame(body, padding=(20, 0, 0, 0))
     preview.grid(row=0, column=1, sticky="nw")
     ttk.Label(controls, text=target.name, font=("Segoe UI", 12, "bold"), wraplength=275).pack(anchor="w")
-    ttk.Label(controls, text="Shared options follow Pet & Display.").pack(anchor="w")
+    ttk.Label(controls, text="Shared options follow Prisms → Shared defaults.").pack(anchor="w")
     current = target.settings
     default = model.default_graph or model.idle_clock.placement
     shared = PrismSettings().resolve(model, view, default)

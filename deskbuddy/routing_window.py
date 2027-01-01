@@ -43,8 +43,8 @@ def open_routing_window(parent, shared, save, device=None):
     else:
         rules = ttk.Frame(content)
         rules.pack(fill="x", pady=8)
-        ttk.Label(rules, text="Applies to every prism following shared rules. Use Prisms → Sources & alerts "
-                  "to customize a room.", wraplength=410).pack(anchor="w", pady=(0, 8))
+        ttk.Label(rules, text="Question timing applies to the desktop. Prisms follow these rules unless "
+                  "customized under Sources & alerts.", wraplength=410).pack(anchor="w", pady=(0, 8))
 
     def select_all(value=True):
         for var in sources.values():
@@ -79,6 +79,19 @@ def open_routing_window(parent, shared, save, device=None):
         btn = ttk.Button(presets, text=name, command=lambda kinds=allowed: preset(kinds))
         btn.pack(side="left", padx=2)
         buttons.append(btn)
+    timings = ttk.LabelFrame(rules, text="Time in front", padding=8)
+    timings.pack(fill="x", pady=(2, 8))
+    minutes, seconds = tk.StringVar(window), tk.StringVar(window)
+    fields = []
+    for row, (name, value, unit, limit) in enumerate((
+            ("Question", minutes, "minutes", 1440), ("Out of usage", seconds, "seconds", 600))):
+        ttk.Label(timings, text=name).grid(row=row, column=0, sticky="w", padx=(0, 14))
+        field = ttk.Spinbox(timings, textvariable=value, from_=1, to=limit, width=6)
+        field.grid(row=row, column=1, pady=2)
+        fields.append(field)
+        ttk.Label(timings, text=unit).grid(row=row, column=2, sticky="w", padx=6)
+    ttk.Label(timings, wraplength=384, text="Questions move to the envelope. Out of usage stays on the "
+              "pet while clocks and graphs resume.").grid(row=2, columnspan=3, sticky="w", pady=(5, 0))
     ttk.Label(rules, wraplength=418, justify="left", text=(
         "Unchecked notices leave the carousel running. Pulse twice returns to the normal display. "
         "Keep pulsing lasts until the notice clears. Steady shows the notice without pulsing. "
@@ -87,7 +100,7 @@ def open_routing_window(parent, shared, save, device=None):
 
     def update():
         locked = inherit.get()
-        for button in buttons:
+        for button in buttons + fields:
             button.state(("disabled" if locked else "!disabled",))
         for picker in choices.values():
             picker.configure(state="disabled" if locked else "readonly")
@@ -96,6 +109,8 @@ def open_routing_window(parent, shared, save, device=None):
             check.state(("disabled" if locked or off else "!disabled",))
 
     def load(policy):
+        minutes.set(policy.question_minutes)
+        seconds.set(policy.usage_seconds)
         for kind, var in interrupts.items():
             var.set(kind not in policy.blocked)
         for kind, picker in choices.items():
@@ -103,15 +118,24 @@ def open_routing_window(parent, shared, save, device=None):
         update()
 
     def current():
+        try:
+            question_minutes, usage_seconds = int(minutes.get()), int(seconds.get())
+        except ValueError:
+            raise ValueError("Use whole numbers for both times.") from None
         return AlertRules(tuple(k for k, var in interrupts.items() if not var.get()),
-                          tuple((k, tuple(EFFECTS)[p.current()]) for k, p in choices.items() if p.current() > 0))
+                          tuple((k, tuple(EFFECTS)[p.current()]) for k, p in choices.items() if p.current() > 0),
+                          question_minutes, usage_seconds)
 
     draft = routing.rules or shared
 
     def toggle(*_):
         nonlocal draft
         if inherit.get():
-            draft = current()
+            try:
+                draft = current()
+            except ValueError:
+                # Following shared rules or resetting can discard invalid edits.
+                pass
         load(shared if inherit.get() else draft)
 
     def reset():

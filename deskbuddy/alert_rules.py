@@ -25,9 +25,15 @@ def checked_keys(values, choices):
 class AlertRules:
     blocked: tuple = ()
     effects: tuple = ()
+    question_minutes: int = 10
+    usage_seconds: int = 15
 
     def __post_init__(self):
         checked_keys(self.blocked, INTERRUPTS)
+        if type(self.question_minutes) is not int or not 1 <= self.question_minutes <= 1440:
+            raise ValueError("Enter 1–1440 minutes for questions.")
+        if type(self.usage_seconds) is not int or not 1 <= self.usage_seconds <= 600:
+            raise ValueError("Enter 1–600 seconds for out of usage.")
         if (not isinstance(self.effects, tuple)
                 or any(not isinstance(pair, tuple) or len(pair) != 2 or pair[0] not in NOTICES
                        or pair[1] not in EFFECTS for pair in self.effects)
@@ -39,13 +45,14 @@ class AlertRules:
 
     @classmethod
     def restore(cls, data):
-        if not isinstance(data, dict) or data.keys() - {"blocked", "effects"}:
+        if not isinstance(data, dict) or data.keys() - cls.__dataclass_fields__.keys():
             raise ValueError("Invalid alert rules.")
         effects = data.get("effects", ())
         if not isinstance(effects, (list, tuple)) or any(
                 not isinstance(p, (list, tuple)) or not all(isinstance(s, str) for s in p) for p in effects):
             raise ValueError("Invalid alert effects.")
-        return cls(checked_keys(data.get("blocked", ()), INTERRUPTS), tuple(map(tuple, effects)))
+        return cls(**{**data, "blocked": checked_keys(data.get("blocked", ()), INTERRUPTS),
+                      "effects": tuple(map(tuple, effects))})
 
 
 @dataclass(frozen=True)

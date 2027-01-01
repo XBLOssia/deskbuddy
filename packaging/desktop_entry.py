@@ -48,19 +48,21 @@ def verify_ui():
         app = App(root, Path(directory) / 'state.json')
         root.geometry(f'{px(790)}x{px(400)}')
         root.deiconify()
-        app.show_section('diagnostics')
+        assert app.diagnostic_target == "desktop"
+        app.tests_nav.invoke()
         root.update()
-        preview_card = app.diagnostic_buddy.master
-        assert app.diagnostic_buddy.winfo_viewable() and int(preview_card.grid_info()['column']) == 1
-        root.geometry(f'{px(410)}x{px(350)}')
+        shared = app.prism_previews[None]
+        assert shared.winfo_viewable() and int(app.panel.grid_info()['column']) == 1
+        root.geometry(f'{px(390)}x{px(320)}')
         root.update()
-        assert int(preview_card.grid_info()['column']) == 0 and app.diagnostic_buddy.size == 146
+        assert int(app.panel.grid_info()['column']) == 0 and shared.size <= 146
+        app.prisms_nav.invoke()
         app.display_nav.invoke()
         root.update()
-        assert int(app.display_buddy.master.grid_info()['column']) == 0
+        assert app.view_select.winfo_viewable() and int(app.panel.grid_info()['column']) == 0
         root.geometry(f'{px(790)}x{px(400)}')
         root.update()
-        assert int(app.display_buddy.master.grid_info()['column']) == 1
+        assert int(app.panel.grid_info()['column']) == 1
         assert app.prisms_nav.winfo_viewable()
         app.prisms_nav.invoke()
         assert app.active_section == 'prism'
@@ -103,14 +105,34 @@ def verify_ui():
             button.invoke()
             assert observed == [(previously_enabled, not previously_enabled)]
 
+        app.service_button.invoke()
+        services = app.service_window
+        services.geometry(f"{px(390)}x{px(320)}")
+        root.update()
+        def service_widgets(w):
+            for child in w.winfo_children():
+                yield child
+                yield from service_widgets(child)
+        controls = list(service_widgets(services))
+        combos = [w for w in controls if isinstance(w, ttk.Combobox)]
+        assert len(combos) == 10 and combos[8].get() == "Silent"
+        combos[2].set("Original robot")
+        combos[9].focus_force()
+        root.update()
+        assert combos[9].winfo_rooty() + combos[9].winfo_height() <= services.winfo_rooty() + services.winfo_height()
+        next(w for w in controls if isinstance(w, ttk.Button) and w.cget("text") == "Save").invoke()
+        assert load_state(app.state_path).services.pets == {"comfyui": "robot"}
         with patch('deskbuddy.app.ComfyUIMonitor') as monitor:
             from deskbuddy.comfyui import QueueReport
             monitor.return_value.snapshot = QueueReport(False)
             set_watcher(origin, 8188, False)
             assert app.source_labels['ComfyUI'][1].cget('text') == 'Offline'
+            assert app.model.connection_issue is None and app.model.service_badges == 0
+            assert 'ComfyUI' not in app.health_text.cget('text')
             monitor.return_value.snapshot = QueueReport(True, 1, 2)
             app.render()
             assert app.source_labels['ComfyUI'][1].cget('text') == '1 running · 2 queued'
+            assert shared.pet is None and shared.symbol_pack == "robot"
             lm_button = app.source_buttons['LM Studio']
             with patch('deskbuddy.app.LMStudioMonitor') as lm:
                 lm.return_value.status = 'Offline'
@@ -119,8 +141,11 @@ def verify_ui():
                 assert app.model.comfyui_work and app.model.connection_issue is None
                 monitor.return_value.snapshot = QueueReport(True)
                 app.render()
-                assert app.model.connection_issue.service == 'LM Studio'
-                assert app.model.connection_issue.prism_label == 'SERVICE OFFLINE'
+                assert app.model.connection_issue is None and app.model.service_badges == 8
+                assert shared.find_withtag("service_badge") and shared.pet is app.prism_pet
+                app.model.services.modes["studio"] = "stay"
+                app.render()
+                assert app.model.connection_issue.prism_label == 'LM STUDIO OFFLINE'
                 lm.return_value.status = 'Online'
                 app.render()
                 assert app.model.connection_issue is None
@@ -129,6 +154,9 @@ def verify_ui():
             assert app.source_labels['LM Studio'][1].cget('text') == 'Off'
             lm.return_value.close.assert_called_once()
             monitor.return_value.snapshot = QueueReport(False)
+            app.render()
+            assert app.model.connection_issue is None and app.model.service_badges == 0
+            app.model.services.modes["comfyui"] = "stay"
             app.render()
             assert app.model.connection_issue.service == 'ComfyUI'
             set_watcher(origin, 0, True)
@@ -154,7 +182,7 @@ def verify_ui():
         app.overview_nav.invoke()
         app.prism_connection.invoke()
         assert app.active_section == 'prism'
-        app.prism_back.invoke()
+        app.overview_nav.invoke()
         assert app.active_section == 'overview'
         root.withdraw()
         assert not app.clock_label.winfo_manager()
@@ -168,19 +196,20 @@ def verify_ui():
         app.show_section('display')
         app.view_choice.set('Symbol')
         app.choose_view()
-        assert app.buddy.symbol_view
+        assert shared.symbol_view
 
         def footer_text(canvas):
             return [canvas.itemcget(item, 'text') for item in canvas.find_withtag('prism_footer')]
 
         app.simulate('question')
-        for section, canvas in (('overview', app.buddy), ('diagnostics', app.diagnostic_buddy), ('display', app.display_buddy)):
+        for section in app.sections:
+            canvas = shared
             app.show_section(section)
             app.render()
             assert canvas.symbol_view
             assert footer_text(canvas) == ['INPUT TEST', '1 ALERT']
         app.clear_simulations()
-        assert app.display_buddy.symbol_view and app.display_buddy._symbol_images
+        assert shared.symbol_view and shared._symbol_images
         app.open_compact()
         def floating_idle():
             app.compact_buddy.draw("idle")
@@ -194,7 +223,8 @@ def verify_ui():
         assert app.library.selected() == "robot" and floating_idle() != original
         app.view_choice.set('Character')
         app.choose_view()
-        for section, preview in app.prism_previews.items():
+        for section in app.sections:
+            preview = shared
             app.show_section(section)
             app.render()
             assert preview.pet is None and not preview.symbol_view
@@ -209,13 +239,13 @@ def verify_ui():
         assert floating_idle() == original
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'No internet connection'
-        for buddy in (app.display_buddy, app.compact_buddy):
+        for buddy in (shared, app.compact_buddy):
             assert buddy.find_withtag('connection_icon')
         app.view_choice.set('Character')
         app.choose_view()
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'Codex unavailable'
-        for buddy in (app.display_buddy, app.compact_buddy):
+        for buddy in (shared, app.compact_buddy):
             assert buddy.find_withtag('connection_icon')
         app.cycle_connection_test()
         assert app.compact_status.cget('text') == 'Ready when you are'
@@ -224,7 +254,7 @@ def verify_ui():
         app.choose_view()
         for cpu, gpu in (("CPU", ""), ("CPU 1", ""), ("", "GPU"), ("CPU", "GPU"), ("", "")):
             app.cycle_load_test()
-            for buddy in (app.display_buddy, app.compact_buddy):
+            for buddy in (shared, app.compact_buddy):
                 for tag, expected in (("cpu_load", cpu), ("gpu_load", gpu)):
                     texts = [buddy.itemcget(i, "text") for i in buddy.find_withtag(tag) if buddy.type(i) == "text"]
                     assert texts == ([expected] if expected else [])
@@ -245,15 +275,15 @@ def verify_ui():
         app.cycle_usage_test()
         assert "8% remaining" in app.buddy_status.cget("text")
         assert "8% remaining" in app.compact_badge.cget("text")
-        for buddy in (app.display_buddy, app.compact_buddy):
+        for buddy in (shared, app.compact_buddy):
             assert any(role == "low_idle" for role, _, _ in buddy._symbol_images)
         app.simulate("working")
-        for buddy in (app.display_buddy, app.compact_buddy):
+        for buddy in (shared, app.compact_buddy):
             assert any(role == "low_working" for role, _, _ in buddy._symbol_images)
         app.view_choice.set("Character")
         app.choose_view()
         assert len(app.pet.frames("low_idle", px(216))) == 6
-        for buddy in (app.display_buddy, app.compact_buddy):
+        for buddy in (shared, app.compact_buddy):
             working = buddy.pet.frames("low_working", buddy.unit(208 if buddy.prism else 216))[0]
             assert buddy.itemcget(buddy.find_all()[0], "image") == str(working)
         app.clear_simulations()
@@ -266,17 +296,17 @@ def verify_ui():
         app.cycle_usage_test()
         assert "Test · Codex out of usage" == app.compact_status.cget("text")
         last_frame = len(exhausted_frame_ms())
-        assert any(role == "exhausted_idle" and frame == last_frame for role, _, frame in app.display_buddy._symbol_images)
+        assert any(role == "exhausted_idle" and frame == last_frame for role, _, frame in shared._symbol_images)
         app.view_choice.set("Character")
         app.choose_view()
-        frames = app.prism_pet.frames("exhausted_idle", app.display_buddy.unit(208))
+        frames = app.prism_pet.frames("exhausted_idle", shared.unit(208))
         assert len(frames) == last_frame + 1 == 17
-        assert app.display_buddy.itemcget(app.display_buddy.find_all()[0], "image") == str(frames[-1])
+        assert shared.itemcget(shared.find_all()[0], "image") == str(frames[-1])
         app.cycle_usage_test()
         assert app.model.mood() == "recovery"
         assert app.compact_status.cget("text") == "Test · Codex usage restored"
-        recovered = app.prism_pet.frames("exhausted", app.display_buddy.unit(208))[0]
-        assert app.display_buddy.itemcget(app.display_buddy.find_all()[0], "image") == str(recovered)
+        recovered = app.prism_pet.frames("exhausted", shared.unit(208))[0]
+        assert shared.itemcget(shared.find_all()[0], "image") == str(recovered)
         app.cycle_usage_test()
         assert app.model.mood() == "idle"
         app.motion.set(True)
@@ -295,7 +325,7 @@ def verify_ui():
         now[0] += 15
         app.render()
         assert app.compact_status.cget('text') == 'Answer requested'
-        for buddy in (app.display_buddy, app.compact_buddy):
+        for buddy in (shared, app.compact_buddy):
             badge = buddy.find_withtag('finished_replies')
             assert badge and all(buddy.type(item) != 'text' for item in badge)
             assert any(buddy.itemcget(item, 'fill') == '#50e171' for item in badge)
@@ -343,11 +373,24 @@ def verify_ui():
         app.open_compact()
         assert app.alert_title.cget('text') == 'Input needed'
         assert app.compact_status.cget('text') == 'Input needed'
-        assert str(app.compact_ack.cget('state')) == 'disabled'
+        app.compact_ack.invoke()
+        assert not app.model.queue()
+        app.model.codex_event('QuestionOpened', 'watched-thread', 'another-call')
+        now[0] += 600
+        app.render()
+        assert app.alert_title.cget('text') == 'Question pending'
+        assert app.compact_buddy.find_withtag('finished_replies')
         app.open_alert_queue()
         app.select_queue_entry(0)
-        assert str(app.queue_ack.cget('state')) == 'disabled'
+        assert app.selected_queue_entry().in_badge
         assert str(app.queue_resolve.cget('state')) == 'disabled'
+        app.queue_ack.invoke()
+        assert app.queue_list.size() == 0
+        app.model.codex_event('ApprovalOpened', 'watched-thread', None)
+        app.render()
+        assert str(app.queue_ack.cget('state')) == 'disabled'
+        assert str(app.compact_ack.cget('state')) == 'disabled'
+        app.model.codex_event('ApprovalResolved', 'watched-thread', None)
         app.model.codex_event('QuestionResolved', 'watched-thread', 'question-call')
         app.render()
         assert app.queue_list.size() == 0
@@ -383,6 +426,9 @@ def verify_ui():
             listener.return_value.stop.assert_not_called()
             app.name_listener = None
 
+        # Reclaim closed Tk dialogs on the UI thread before starting watcher threads.
+        import gc
+        gc.collect()
         with patch.dict('os.environ', {'CODEX_HOME': directory}), patch(
                 'deskbuddy.app.recent_desktop_threads',
                 return_value=[('first-thread', 'Renamed local conversation'), ('other-thread', 'Another conversation')]):
@@ -613,6 +659,58 @@ def verify_ui():
         app.reload_prisms(kitchen)
         root.update()
         assert not app.prism_links
+        assert set(app.prism_previews) == {PRIMARY, kitchen}
+        def visible(widget, viewport):
+            x = widget.winfo_rootx() - viewport.winfo_rootx()
+            y = widget.winfo_rooty() - viewport.winfo_rooty()
+            return (widget.winfo_viewable() and min(x, y) >= 0
+                    and x + widget.winfo_width() <= viewport.winfo_width()
+                    and y + widget.winfo_height() <= viewport.winfo_height())
+
+        from deskbuddy.carousel import CarouselOptions
+        saved_rotation = app.model.carousel
+        app.model.carousel = CarouselOptions(True, ("main", "cpu_pet", "gpu_pet"), 60)
+        app.prism_devices_store.set_display(PRIMARY, PrismSettings(default="split"))
+        app.reload_prisms()
+        root.deiconify()
+        app.overview_nav.invoke()
+        for width, height in ((1050, 630), (790, 400), (390, 320)):
+            root.geometry(f"{px(width)}x{px(height)}")
+            root.update()
+            app.render()
+            root.update()
+            for control in (app.overview_nav, app.prisms_nav, app.sources_nav, app.alert_nav, app.settings_button):
+                assert visible(control, root), control.cget("text")
+            for control in (*app.prism_previews.values(), app.diagnostic_title):
+                assert visible(control, app.page.canvas), (width, control)
+            if width >= 790:
+                assert visible(app.dismiss_button, app.page.canvas)
+            assert app.tile_widgets[PRIMARY].layout.cget("text") == "CPU + GPU"
+            assert app.tile_widgets[kitchen].layout.cget("text") == "Clock"
+        app.next_slide.invoke()
+        assert app.tile_widgets[kitchen].layout.cget("text") == "CPU + pet"
+        assert app.playback[kitchen].rotation.index == 0
+        assert app.tile_widgets[PRIMARY].layout.cget("text") == "CPU + GPU"
+        app.clear_tests.invoke()
+        assert app.tile_widgets[kitchen].layout.cget("text") == "Clock"
+        app.name_alert()
+        app.dismiss_button.focus_force()
+        root.update()
+        assert visible(app.dismiss_button, app.page.canvas), (
+            root.focus_get(), app.dismiss_button.winfo_rooty() - app.page.canvas.winfo_rooty(),
+            app.dismiss_button.winfo_height(), app.page.canvas.winfo_height(), app.page.canvas.yview())
+        app.dismiss_button.event_generate("<KeyRelease-F6>")
+        root.update()
+        assert app.queue_window.winfo_viewable()
+        app.queue_window.destroy()
+        app.clear_simulations()
+        app.model.carousel = saved_rotation
+        app.prism_devices_store.set_display(PRIMARY, PrismSettings())
+        app.reload_prisms()
+        app.tile_widgets[PRIMARY].heading.invoke()
+        assert app.selected_prism().id == PRIMARY
+        app.tile_widgets[kitchen].heading.invoke()
+        assert app.selected_prism().id == kitchen
 
         def room_editor():
             window = app.edit_prism_display()
@@ -646,14 +744,16 @@ def verify_ui():
         root.update()
         assert app.diagnostic_target == kitchen
         assert "Kitchen" in app.diagnostic_title.cget("text")
-        assert app.diagnostic_buddy.symbol_view
+        assert app.prism_previews[kitchen].symbol_view
         app.name_alert()
-        assert footer_text(app.diagnostic_buddy) == ["NAME TEST", "1 ALERT"]
+        assert footer_text(app.prism_previews[kitchen]) == ["NAME TEST", "1 ALERT"]
+        assert "NAME TEST" not in footer_text(app.prism_previews[PRIMARY])
         app.prism_devices_store.rename(kitchen, "Pantry")
         app.reload_prisms(kitchen)
+        assert "Pantry" in app.tile_widgets[kitchen].heading.cget("text")
         assert app.diagnostic_target == kitchen and "Pantry" in app.diagnostic_picker.get()
         assert app.model.attention().foreground.simulated
-        app.diagnostic_picker.current(1)
+        app.diagnostic_picker.current(app.diagnostic_ids.index("desktop"))
         app.diagnostic_picker.event_generate("<<ComboboxSelected>>")
         root.update()
         assert app.diagnostic_target == "desktop" and not app.model.attention().foreground
@@ -684,20 +784,30 @@ def verify_ui():
             return w, buttons, combos
 
         window, buttons, combos = rules_window(True)
+        minutes, seconds = [c for c in descendants(window) if isinstance(c, ttk.Spinbox)]
+        assert (minutes.get(), seconds.get()) == ("10", "15")
+        minutes.set("0")
+        buttons["Save"].invoke()
+        assert window.winfo_exists()
+        minutes.set("3")
+        seconds.set("20")
         buttons["None"].invoke()
         buttons["Save"].invoke()
-        assert load_state(app.state_path).alert_rules == AlertRules(tuple(INTERRUPTS))
+        assert load_state(app.state_path).alert_rules == AlertRules(tuple(INTERRUPTS), (), 3, 20)
         window, buttons, combos = rules_window()
         assert "Kitchen" in window.title()
         buttons["Claude Code"].invoke()
         tabs = next(w for w in descendants(window) if isinstance(w, ttk.Notebook))
         tabs.select(1)
         assert combos[0].instate(("disabled",))
+        minutes, seconds = [c for c in descendants(window) if isinstance(c, ttk.Spinbox)]
+        assert minutes.instate(("disabled",)) and seconds.get() == "20"
         buttons["Follow shared alert rules"].invoke()
+        minutes.set("7")
         buttons["Name + calendar"].invoke()
         combos[1].set("Pulse twice")
         buttons["Save"].invoke()
-        expected = AlertRules(tuple(k for k in INTERRUPTS if k not in ("name", "calendar")), (("calendar", "twice"),))
+        expected = AlertRules(tuple(k for k in INTERRUPTS if k not in ("name", "calendar")), (("calendar", "twice"),), 7, 20)
         assert app.prism_devices_store.read()[kitchen].routing == Routing(("claude",), expected)
         assert app.prism_devices_store.read()[PRIMARY].routing == Routing()
         window, buttons, combos = rules_window()
